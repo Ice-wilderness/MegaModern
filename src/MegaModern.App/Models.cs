@@ -222,6 +222,7 @@ public sealed record AppSettings(string DownloadDirectory, int ParallelFiles = 3
     ThemeMode Theme = ThemeMode.System, int WindowWidth = 1440, int WindowHeight = 900, bool StartMaximized = false,
     int AddWindowWidth = 1260, int AddWindowHeight = 860, bool AddStartMaximized = false,
     bool DeleteLocalFilesOnRemove = false, WindowCloseAction CloseAction = WindowCloseAction.HideToTray, int PreviewConcurrency = 2, int PreviewConnections = 3,
-    double? WindowLeft = null, double? WindowTop = null, QueueDensity QueueDensity = QueueDensity.Comfortable, bool GroupByBatch = true, bool ClipboardWatchEnabled = true);
+    double? WindowLeft = null, double? WindowTop = null, QueueDensity QueueDensity = QueueDensity.Comfortable, bool GroupByBatch = true, bool ClipboardWatchEnabled = true,
+    bool AutoCheckUpdates = true);
 public sealed record SavedTransfer(Guid Id, RemoteFile Remote, string Destination, DateTimeOffset Added, TransferState State, long Completed, string Error,
     string? BatchId = null, string? BatchTitle = null, int SortOrder = 0);

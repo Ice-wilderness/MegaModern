@@ -553,6 +553,7 @@ AsyncTest("已复核块重新下载后作废旧结论，仍能按日志优先复
 
 QuotaPreviewTests.Register(AsyncTest, sandbox, Path.Combine(root, "..", "media-runtime", "ffmpeg.exe"), encrypted, key);
 Mp4PreviewTests.Register(AsyncTest, sandbox, Path.Combine(root, "..", "media-runtime", "ffmpeg.exe"), encrypted, key);
+UpdaterTests.Register(AsyncTest, sandbox);
 var failures = 0; var results = new List<object>();
 foreach (var test in tests)
 {

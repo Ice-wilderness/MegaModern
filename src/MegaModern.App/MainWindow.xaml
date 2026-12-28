@@ -183,7 +183,7 @@
             <TextBlock Text="M" FontFamily="Bahnschrift" Foreground="{DynamicResource Accent}" FontSize="13" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center" />
           </Border>
           <TextBlock Text="MegaModern" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Text}" Margin="10,0,0,0" VerticalAlignment="Center" />
-          <TextBlock Text="v0.9.0" FontSize="10" Foreground="{DynamicResource Muted}" Margin="8,1,0,0" VerticalAlignment="Center" />
+          <TextBlock x:Name="AppVersionLabel" Text="{Binding AppVersionText}" FontSize="10" Foreground="{DynamicResource Muted}" Margin="8,1,0,0" VerticalAlignment="Center" />
         </StackPanel>
 
         <!-- Non-intrusive Clipboard MEGA Link Pill -->
@@ -193,6 +193,17 @@
             <TextBlock Text="{Binding ClipboardBannerText}" Foreground="{DynamicResource Text}" FontSize="11" VerticalAlignment="Center" Margin="0,0,8,0" />
             <Button x:Name="AcceptClipboardButton" Content="粘贴并解析" Style="{StaticResource PrimaryButton}" Padding="8,2" FontSize="10" Command="{Binding AcceptClipboardLinks}" Margin="0,0,4,0" />
             <Button x:Name="DismissClipboardButton" Content="忽略" Style="{StaticResource QuietButton}" Padding="6,2" FontSize="10" Command="{Binding DismissClipboardBanner}" />
+          </StackPanel>
+        </Border>
+
+        <!-- Non-intrusive Online Update Available Pill -->
+        <Border x:Name="UpdateBanner" Visibility="{Binding ShowUpdateBanner, Converter={StaticResource BoolVisibility}}" HorizontalAlignment="Center" VerticalAlignment="Center" Background="{DynamicResource AccentSoft}" BorderBrush="{DynamicResource Accent}" BorderThickness="1" CornerRadius="13" Padding="10,3" shell:WindowChrome.IsHitTestVisibleInChrome="True">
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <TextBlock Text="&#xE895;" FontFamily="Segoe Fluent Icons" Foreground="{DynamicResource Accent}" FontSize="11" VerticalAlignment="Center" Margin="0,0,6,0" />
+            <TextBlock Text="{Binding Updater.BannerText}" Foreground="{DynamicResource Text}" FontSize="11" VerticalAlignment="Center" Margin="0,0,8,0" />
+            <Button x:Name="StartUpdateBannerButton" Content="立即更新" Style="{StaticResource PrimaryButton}" Padding="8,2" FontSize="10" Command="{Binding StartUpdateFromBanner}" Margin="0,0,4,0" />
+            <Button x:Name="ViewUpdateBannerButton" Content="详情" Style="{StaticResource QuietButton}" Padding="6,2" FontSize="10" Command="{Binding OpenUpdateSettings}" Margin="0,0,2,0" />
+            <Button x:Name="DismissUpdateBannerButton" Content="忽略" Style="{StaticResource QuietButton}" Padding="6,2" FontSize="10" Command="{Binding DismissUpdateBanner}" />
           </StackPanel>
         </Border>
 
@@ -281,6 +292,7 @@
                 <Grid Width="152">
                   <TextBlock Text="&#xE713;" FontFamily="Segoe Fluent Icons" VerticalAlignment="Center" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
                   <TextBlock Text="偏好设置" Margin="28,0,0,0" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
+                  <Ellipse Width="7" Height="7" Fill="{DynamicResource Accent}" HorizontalAlignment="Right" VerticalAlignment="Center" Visibility="{Binding Updater.HasBadgeDot, Converter={StaticResource BoolVisibility}}" ToolTip="发现新版本可更新" />
                 </Grid>
               </RadioButton>
             </StackPanel>

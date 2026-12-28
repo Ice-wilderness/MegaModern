@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using MegaModern.Core;
 
 namespace MegaModern.App;
 
@@ -37,12 +38,49 @@ public partial class App : Application
             catch (Exception ex) { File.WriteAllText(Path.Combine(renderPreviewDir, "render-error.txt"), ex.ToString()); Shutdown(1); }
             return;
         }
-        singleInstance = new Mutex(true, @"Local\MegaModern.Desktop.v1", out var created);
+        var updatedFrom = ParseUpdatedFromArg(e.Args);
+        var updateFailed = e.Args.Contains("--update-failed", StringComparer.OrdinalIgnoreCase);
+        var created = AcquireSingleInstanceMutex(waitForPreviousExit: updatedFrom is not null || updateFailed);
         if (!created) { MessageWindow.ShowMessage("MegaModern 已经在运行，请切换到已有窗口。", "MegaModern"); Shutdown(); return; }
         var window = new MainWindow(); MainWindow = window;
         await window.ViewModel.InitializeAsync();
         window.ApplyAppearance();
         window.Show();
+        UpdateInstaller.CleanupOldStaging(Path.Combine(window.ViewModel.DataDirectory, "updates"));
+        if (updatedFrom is not null)
+            window.ViewModel.Inform($"已成功从 {updatedFrom} 更新至 {window.ViewModel.AppVersionText}。", ToastSeverity.Success);
+        else if (updateFailed)
+            window.ViewModel.Inform("自动更新未能完成，已安全回滚至原版本，可在数据目录 updates\\last-update.log 查看原因。", ToastSeverity.Warning, sticky: true);
+        if (window.ViewModel.Settings.AutoCheckUpdates)
+            _ = ScheduleStartupUpdateCheckAsync(window.ViewModel);
+    }
+    private bool AcquireSingleInstanceMutex(bool waitForPreviousExit)
+    {
+        var deadline = waitForPreviousExit ? DateTime.UtcNow.AddSeconds(5) : DateTime.UtcNow;
+        while (true)
+        {
+            var candidate = new Mutex(true, @"Local\MegaModern.Desktop.v1", out var created);
+            if (created) { singleInstance = candidate; return true; }
+            candidate.Dispose();
+            if (DateTime.UtcNow >= deadline) return false;
+            Thread.Sleep(150);
+        }
+    }
+    private static string? ParseUpdatedFromArg(string[] args)
+    {
+        for (var i = 0; i < args.Length - 1; i++)
+            if (args[i].Equals("--updated-from", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(args[i + 1]))
+                return args[i + 1].Trim();
+        return null;
+    }
+    private static async Task ScheduleStartupUpdateCheckAsync(MainViewModel viewModel)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(2));
+            await viewModel.Updater.CheckAsync(silent: true);
+        }
+        catch { }
     }
     protected override void OnExit(ExitEventArgs e) { singleInstance?.Dispose(); base.OnExit(e); }
 }

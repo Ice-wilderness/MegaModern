@@ -65,4 +65,14 @@ public partial class PreferencesView : UserControl
         if (ViewModel is not null) await ViewModel.ApplyApplicationKeyAsync();
     }
     private void OpenDataDirectoryClick(object sender, RoutedEventArgs e) => ViewModel?.OpenDataDirectory();
+    private async void CheckUpdatesClick(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel is not null) await ViewModel.Updater.CheckAsync(silent: false);
+    }
+    private async void InstallUpdateClick(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel is not null) await ViewModel.Updater.DownloadAndApplyAsync();
+    }
+    private void CancelUpdateClick(object sender, RoutedEventArgs e) => ViewModel?.Updater.CancelDownload();
+    private void OpenReleasesClick(object sender, RoutedEventArgs e) => ViewModel?.Updater.OpenReleasesPage();
 }

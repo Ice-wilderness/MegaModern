@@ -114,6 +114,7 @@ internal static class UiVerification
         await PreviewBrowserVerification.RunAsync(output, Check);
         await BatchParseVerification.RunAsync(output, Check);
         await WorkbenchVerification.RunAsync(output, Check);
+        await UpdateVerification.RunAsync(output, Check);
         await File.WriteAllLinesAsync(Path.Combine(output, "ui-verification.txt"), report);
     }
 

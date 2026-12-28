@@ -100,15 +100,27 @@ public sealed class MainViewModel : Observable
     public ActionCommand OpenPreferencesWorkspace { get; }
     public ActionCommand AcceptClipboardLinks { get; }
     public ActionCommand DismissClipboardBanner { get; }
+    public ActionCommand OpenUpdateSettings { get; }
+    public ActionCommand StartUpdateFromBanner { get; }
+    public ActionCommand DismissUpdateBanner { get; }
+    public UpdateViewModel Updater { get; }
+    public string AppVersionText => Updater.CurrentVersionText;
+    public bool ShowUpdateBanner => Updater.HasUpdateBanner && !HasClipboardBanner;
     public ImportStudioViewModel ImportStudio => importStudio ??= CreateImportStudio();
 
     public MainViewModel(AppStore? store = null, Func<IMegaApi>? apiFactory = null, HttpMessageHandler? transport = null,
-        Func<IReadOnlyList<string>, Task>? deleteLocalFiles = null)
+        Func<IReadOnlyList<string>, Task>? deleteLocalFiles = null, Func<IUpdateService>? updateServiceFactory = null)
     {
         this.store = store ?? new(); this.apiFactory = apiFactory;
         this.deleteLocalFiles = deleteLocalFiles ?? WindowsRecycleBin.DeleteAsync;
+        Updater = new UpdateViewModel(this.store.Root, Inform, () => Items.Any(t => t.IsActive), updateServiceFactory);
+        Updater.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(UpdateViewModel.HasUpdateBanner) or nameof(UpdateViewModel.HasBadgeDot))
+                Notify(nameof(ShowUpdateBanner));
+        };
         http = new(transport ?? new SocketsHttpHandler { MaxConnectionsPerServer = 128, PooledConnectionLifetime = TimeSpan.FromMinutes(5), AllowAutoRedirect = false }) { Timeout = Timeout.InfiniteTimeSpan };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("MegaModern/0.9");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd($"MegaModern/{Updater.CurrentVersion}");
         TasksView = CollectionViewSource.GetDefaultView(Items);
         TasksView.Filter = Matches;
         ItemAction = new(p => { if (p is TransferItem item) Act(item); }, p => p is TransferItem { IsRemoving: false });
@@ -156,6 +168,13 @@ public sealed class MainViewModel : Observable
             if (!string.IsNullOrWhiteSpace(pendingClipboardText)) dismissedClipboardHash = ComputeShortHash(pendingClipboardText);
             ClearClipboardBanner();
         });
+        OpenUpdateSettings = new(_ => ActiveWorkspace = WorkspaceMode.Preferences);
+        StartUpdateFromBanner = new(_ =>
+        {
+            ActiveWorkspace = WorkspaceMode.Preferences;
+            _ = Updater.DownloadAndApplyAsync();
+        });
+        DismissUpdateBanner = new(_ => Updater.DismissBanner());
         ToggleCompactView = new(_ => _ = SetQueueDensityAsync(IsCompactView ? QueueDensity.Comfortable : QueueDensity.Compact));
         ToggleGroupByBatch = new(_ => _ = SetGroupByBatchAsync(!GroupByBatch));
         ToggleInspector = new(_ =>
@@ -230,7 +249,7 @@ public sealed class MainViewModel : Observable
     public bool IsQueueWorkspace => activeWorkspace == WorkspaceMode.Queue;
     public bool IsImportWorkspace => activeWorkspace == WorkspaceMode.Import;
     public bool IsPreferencesWorkspace => activeWorkspace == WorkspaceMode.Preferences;
-    public bool HasClipboardBanner { get => hasClipboardBanner; private set => Set(ref hasClipboardBanner, value); }
+    public bool HasClipboardBanner { get => hasClipboardBanner; private set { if (Set(ref hasClipboardBanner, value)) Notify(nameof(ShowUpdateBanner)); } }
     public int ClipboardLinkCount { get => clipboardLinkCount; private set { if (Set(ref clipboardLinkCount, value)) Notify(nameof(ClipboardBannerText)); } }
     public string ClipboardBannerText => $"检测到剪贴板中有 {ClipboardLinkCount} 条 MEGA 链接";
     public bool IsEmpty => TasksView.IsEmpty;
@@ -884,6 +903,7 @@ public sealed class MainViewModel : Observable
     public async Task ShutdownAsync()
     {
         closing = true; timer.Stop(); ThemeManager.Changed -= RefreshTheme; NetworkChange.NetworkAddressChanged -= NetworkChanged; lifetime.Cancel();
+        Updater.Dispose();
         importStudio?.Dispose();
         foreach (var item in Items.Where(t => t.IsActive || t.State == TransferState.Queued).ToArray()) Pause(item);
         await Task.WhenAll(running.Values.Select(v => v.Work).ToArray());

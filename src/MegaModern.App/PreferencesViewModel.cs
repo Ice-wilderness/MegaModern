@@ -23,6 +23,7 @@ public sealed class PreferencesViewModel : Observable
 
     public AppSettings Settings => main.Settings;
     public string DataDirectory => main.DataDirectory;
+    public UpdateViewModel Updater => main.Updater;
 
     public bool IsThemeSystem { get => Settings.Theme == ThemeMode.System; set { if (value) _ = SaveAsync(Settings with { Theme = ThemeMode.System }); } }
     public bool IsThemeLight { get => Settings.Theme == ThemeMode.Light; set { if (value) _ = SaveAsync(Settings with { Theme = ThemeMode.Light }); } }
@@ -33,6 +34,7 @@ public sealed class PreferencesViewModel : Observable
 
     public bool GroupByBatch { get => Settings.GroupByBatch; set => _ = main.SetGroupByBatchAsync(value); }
     public bool ClipboardWatchEnabled { get => Settings.ClipboardWatchEnabled; set => _ = SaveAsync(Settings with { ClipboardWatchEnabled = value }); }
+    public bool AutoCheckUpdates { get => Settings.AutoCheckUpdates; set => _ = SaveAsync(Settings with { AutoCheckUpdates = value }); }
     public bool DeleteLocalFilesOnRemove { get => Settings.DeleteLocalFilesOnRemove; set => _ = SaveAsync(Settings with { DeleteLocalFilesOnRemove = value }); }
 
     public bool IsCloseHideToTray { get => Settings.CloseAction == WindowCloseAction.HideToTray; set { if (value) _ = SaveAsync(Settings with { CloseAction = WindowCloseAction.HideToTray }); } }
@@ -150,7 +152,7 @@ public sealed class PreferencesViewModel : Observable
         {
             nameof(Settings), nameof(IsThemeSystem), nameof(IsThemeLight), nameof(IsThemeDark),
             nameof(IsDensityComfortable), nameof(IsDensityCompact), nameof(GroupByBatch),
-            nameof(ClipboardWatchEnabled), nameof(DeleteLocalFilesOnRemove),
+            nameof(ClipboardWatchEnabled), nameof(AutoCheckUpdates), nameof(DeleteLocalFilesOnRemove),
             nameof(IsCloseHideToTray), nameof(IsCloseExit), nameof(DownloadDirectory),
             nameof(ParallelFiles), nameof(Connections), nameof(PreviewConcurrency), nameof(PreviewConnections),
             nameof(SpeedLimitKB), nameof(SpeedSummary),

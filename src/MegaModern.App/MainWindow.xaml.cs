@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
+using MegaModern.Core;
 
 namespace MegaModern.App;
 
@@ -41,6 +42,7 @@ public partial class MainWindow : Window
         ViewModel.PropertyChanged += OnViewModelPropertyChanged;
         ViewModel.ConfirmRemoval ??= ConfirmRemoval;
         ViewModel.ConfirmBatchRemoval ??= ConfirmBatchRemoval;
+        ViewModel.Updater.ApplyHandler ??= ApplyUpdateAndExitAsync;
         ViewModel.ImportStudio.OpenLightboxRequested += (row, index) => Lightbox.Open(row, index);
         SyncQueueDensityTemplate();
         CommandBindings.Add(new(ApplicationCommands.New, (_, _) => OpenAdd()));
@@ -105,6 +107,20 @@ public partial class MainWindow : Window
     }
     internal void RestoreFromTray() { Show(); if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal; Activate(); }
     internal void RequestExit() { exitRequested = true; Close(); }
+    private async Task ApplyUpdateAndExitAsync(UpdateLaunchPlan plan)
+    {
+        if (shuttingDown) return;
+        exitRequested = true;
+        shuttingDown = true;
+        IsEnabled = false;
+        geometryTimer.Stop();
+        await PersistGeometryAsync();
+        await ViewModel.ShutdownAsync();
+        UpdateInstaller.LaunchUpdater(plan);
+        canClose = true;
+        Close();
+        shutdownApplication();
+    }
     private bool? ConfirmRemoval(TransferItem item, bool deleteFiles) => ConfirmBatchRemoval([item], deleteFiles);
     private bool? ConfirmBatchRemoval(IReadOnlyList<TransferItem> items, bool deleteFiles)
     {

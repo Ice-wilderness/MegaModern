@@ -1,0 +1,129 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional tag name to publish (defaults to v<csproj Version>)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    name: Build & Publish Portable Release (win-x64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Resolve and validate release version
+        id: meta
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [xml]$projectXml = Get-Content -LiteralPath 'src/MegaModern.App/MegaModern.App.csproj' -Raw
+          $version = [string]$projectXml.Project.PropertyGroup.Version
+          if ($version -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Invalid version in MegaModern.App.csproj: $version"
+          }
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $tagName = $env:GITHUB_REF_NAME
+            if ($tagName -ne "v$version") {
+              throw "Tag '$tagName' does not match csproj version 'v$version'."
+            }
+          } elseif ($env:INPUT_TAG) {
+            $tagName = $env:INPUT_TAG
+          } else {
+            $tagName = "v$version"
+          }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=$tagName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Cache verified FFmpeg 8.1 full build
+        id: cache-ffmpeg
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}\ffmpeg-8.1-full
+          key: windows-gyan-ffmpeg-8.1-full-D1E2A156261ECC67
+
+      - name: Download FFmpeg 8.1 full build
+        if: steps.cache-ffmpeg.outputs.cache-hit != 'true'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ffmpegRoot = Join-Path $env:RUNNER_TEMP 'ffmpeg-8.1-full'
+          $archivePath = Join-Path $env:RUNNER_TEMP 'ffmpeg-8.1-full_build.7z'
+          New-Item -ItemType Directory -Path $ffmpegRoot -Force | Out-Null
+          curl.exe -fsSL --retry 3 --retry-delay 5 `
+            -o $archivePath `
+            'https://github.com/GyanD/codexffmpeg/releases/download/8.1/ffmpeg-8.1-full_build.7z'
+          & 7z x $archivePath "-o$ffmpegRoot" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "7z extract failed with exit code $LASTEXITCODE" }
+          Remove-Item -LiteralPath $archivePath -Force
+
+      - name: Verify and publish portable archive
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ffmpegRoot = Join-Path $env:RUNNER_TEMP 'ffmpeg-8.1-full'
+          $ffmpegExe = Get-ChildItem -Path $ffmpegRoot -Recurse -Filter 'ffmpeg.exe' | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $ffmpegExe) { throw "ffmpeg.exe not found under $ffmpegRoot" }
+          & .\build.ps1 -Target Publish -FFmpegPath $ffmpegExe
+
+          $version = '${{ steps.meta.outputs.version }}'
+          $zipPath = "artifacts/MegaModern-$version-win-x64.zip"
+          $shaPath = "$zipPath.sha256"
+          $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash
+          "$hash  MegaModern-$version-win-x64.zip" | Set-Content -LiteralPath $shaPath -Encoding utf8
+
+      - name: Upload portable archive as workflow artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: MegaModern-${{ steps.meta.outputs.version }}-win-x64
+          retention-days: 30
+          path: |
+            artifacts/MegaModern-${{ steps.meta.outputs.version }}-win-x64.zip
+            artifacts/MegaModern-${{ steps.meta.outputs.version }}-win-x64.zip.sha256
+
+      - name: Create or update GitHub Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = '${{ steps.meta.outputs.tag }}'
+          $version = '${{ steps.meta.outputs.version }}'
+          $zipPath = "artifacts/MegaModern-$version-win-x64.zip"
+          $shaPath = "$zipPath.sha256"
+          $exists = $true
+          try {
+            & gh release view $tag | Out-Null
+            if ($LASTEXITCODE -ne 0) { $exists = $false }
+          } catch {
+            $exists = $false
+          }
+          if ($exists) {
+            & gh release upload $tag $zipPath $shaPath --clobber
+          } else {
+            & gh release create $tag $zipPath $shaPath --title "MegaModern $tag" --generate-notes
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Failed to publish GitHub release $tag" }

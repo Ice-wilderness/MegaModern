@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/MegaModern.App/MegaModern.App.csproj" />
+    <Project Path="src/MegaModern.Core/MegaModern.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/MegaModern.LiveTests/MegaModern.LiveTests.csproj" />
+    <Project Path="tests/MegaModern.Tests/MegaModern.Tests.csproj" />
+  </Folder>
+</Solution>

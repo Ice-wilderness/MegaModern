@@ -1,0 +1,41 @@
+# .NET build outputs
+bin/
+obj/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+.vscode/
+.idea/
+TestResults/
+*.trx
+*.coverage
+*.coveragexml
+
+# Build & release artifacts (generated locally by build.ps1 / Prepare-Media.ps1)
+artifacts/
+
+# Packages, archives & local binaries
+*.nupkg
+*.snupkg
+*.zip
+*.7z
+*.exe
+*.dll
+*.pdb
+*.dmp
+
+# Logs & temporary files
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Secrets & certificates
+*.pem
+*.p12
+*.pfx
+*.key
+*.keystore

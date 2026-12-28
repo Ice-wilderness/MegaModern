@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-verify:
+    name: Build & Verify (Windows x64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Cache verified FFmpeg 8.1 full build
+        id: cache-ffmpeg
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}\ffmpeg-8.1-full
+          key: windows-gyan-ffmpeg-8.1-full-D1E2A156261ECC67
+
+      - name: Download FFmpeg 8.1 full build
+        if: steps.cache-ffmpeg.outputs.cache-hit != 'true'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ffmpegRoot = Join-Path $env:RUNNER_TEMP 'ffmpeg-8.1-full'
+          $archivePath = Join-Path $env:RUNNER_TEMP 'ffmpeg-8.1-full_build.7z'
+          New-Item -ItemType Directory -Path $ffmpegRoot -Force | Out-Null
+          curl.exe -fsSL --retry 3 --retry-delay 5 `
+            -o $archivePath `
+            'https://github.com/GyanD/codexffmpeg/releases/download/8.1/ffmpeg-8.1-full_build.7z'
+          & 7z x $archivePath "-o$ffmpegRoot" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "7z extract failed with exit code $LASTEXITCODE" }
+          Remove-Item -LiteralPath $archivePath -Force
+
+      - name: Build, test core, and verify WPF UI
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ffmpegRoot = Join-Path $env:RUNNER_TEMP 'ffmpeg-8.1-full'
+          $ffmpegExe = Get-ChildItem -Path $ffmpegRoot -Recurse -Filter 'ffmpeg.exe' | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $ffmpegExe) { throw "ffmpeg.exe not found under $ffmpegRoot" }
+          & .\build.ps1 -Target Verify -FFmpegPath $ffmpegExe
+
+      - name: Upload verification reports and preview screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: verify-artifacts-${{ github.run_number }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            artifacts/tests/results.json
+            artifacts/preview-*/result.txt
+            artifacts/preview-*/render-error.txt
+            artifacts/preview-*/*.png

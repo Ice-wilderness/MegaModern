@@ -1,0 +1,190 @@
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using MegaModern.Core;
+
+namespace MegaModern.App;
+
+internal static class InteractionVerification
+{
+    public static async Task RunAsync(string output, Action<bool, string> check)
+    {
+        var root = Path.Combine(output, "interaction-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
+        var api = new LocalApi();
+        var sampleFolder = Directory.GetDirectories(Path.GetFullPath(Path.Combine(output, "..", "tests")), "run-*")
+            .Where(path => File.Exists(Path.Combine(path, "synthetic-frame-0.jpg"))).OrderByDescending(Directory.GetLastWriteTimeUtc).First();
+        var jpeg = await File.ReadAllBytesAsync(Path.Combine(sampleFolder, "synthetic-frame-0.jpg"));
+        var ready = new VideoPreviewResult(60, [new(3, jpeg), new(12, jpeg), new(24, jpeg), new(36, jpeg), new(48, jpeg), new(56, jpeg)], 1024);
+        var settings = new AppSettings(root, PreviewConcurrency: 1);
+        var store = new AppStore(Path.Combine(root, "state")); await store.SaveSettingsAsync(settings with { PreviewConcurrency = 5 });
+        check((await store.LoadSettingsAsync()).PreviewConcurrency == 5, "预览并发可持久化，重新读取保持设置");
+        await File.WriteAllTextAsync(Path.Combine(root, "state", "settings.json"), "{\"DownloadDirectory\":\"C:\\\\Downloads\"}");
+        check((await store.LoadSettingsAsync()).PreviewConcurrency == 2, "旧版设置缺少预览并发时兼容默认值 2");
+        await File.WriteAllTextAsync(Path.Combine(root, "state", "settings.json"), "{\"DownloadDirectory\":\"C:\\\\Downloads\",\"PreviewConcurrency\":9}");
+        var invalidRejected = false; try { await store.LoadSettingsAsync(); } catch (IOException) { invalidRejected = true; }
+        check(invalidRejected, "设置文件拒绝越界预览并发");
+
+        var active = 0; var started = 0; var releases = new List<TaskCompletionSource>();
+        var batch = new ImportStudioViewModel(() => api, root, async (_, _, ct) =>
+        {
+            active++; started++; var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously); releases.Add(release);
+            try { await release.Task.WaitAsync(ct); return ready; } finally { active--; }
+        }, null, (_, _, _, _) => Task.CompletedTask, previewConcurrency: settings.PreviewConcurrency);
+        batch.LoadFiles(Enumerable.Range(0, 6).Select(MakeFile));
+        var work = batch.Rows.Select(batch.QueuePreviewAsync).ToArray(); await WaitAsync(() => active == 1);
+        check(started == 1 && batch.PreviewConcurrency == 1, "预览按用户设置的单任务并发排队");
+        batch.PreviewConcurrency = 4; await WaitAsync(() => active == 4);
+        check(started == 4, "运行中提高并发立即启动额外预览");
+        batch.PreviewConcurrency = 1;
+        foreach (var release in releases.Take(3).ToArray()) release.TrySetResult();
+        await WaitAsync(() => active == 1); await Task.Delay(100);
+        check(started == 4, "降低并发不打断在途预览，等待活动数降到限额后再补位");
+        releases[3].TrySetResult(); await WaitAsync(() => started == 5);
+        check(active == 1, "降至单并发后后续任务只启动一个");
+        batch.RemoveRows([batch.Rows[5]]); await work[5]; batch.Dispose(); await Task.WhenAll(work);
+        check(active == 0 && started == 5, "关闭工作区与移除排队任务均可取消，不额外启动预览");
+
+        var prefStore = new AppStore(Path.Combine(root, "pref-state"));
+        await prefStore.SaveSettingsAsync(settings);
+        var prefMain = new MainViewModel(prefStore, () => api); await prefMain.InitializeAsync();
+        var prefVm = new PreferencesViewModel(prefMain, () => { });
+        await prefVm.SetPreviewConcurrencyAsync(0);
+        check(prefVm.HasValidationError && prefVm.ValidationError.Contains("1–8") && prefMain.Settings.PreviewConcurrency == 1, "内嵌偏好设置阻止无效预览并发 0");
+        await prefVm.SetPreviewConcurrencyAsync(8);
+        check(!prefVm.HasValidationError && prefMain.Settings.PreviewConcurrency == 8 && !prefVm.CanIncreasePreviewConcurrency, "内嵌偏好设置接受最大并发 8 并在上限禁用增加按钮");
+        await prefMain.ShutdownAsync();
+
+        var picker = new FolderPickerWindow(root); picker.Show(); await WaitAsync(() => picker.CurrentPath == root);
+        await picker.CreateFolderAsync("测试 子目录");
+        check(Directory.Exists(Path.Combine(root, "测试 子目录")) && picker.FoldersList.SelectedItem is FolderEntry { Name: "测试 子目录" }, "主题目录选择器支持创建并选择中文空格目录");
+        await picker.CreateFolderAsync("../越界"); check(picker.ErrorText.Text.Length > 0 && !Directory.Exists(Path.Combine(output, "越界")), "新文件夹名称禁止跳出当前目录");
+        check(!await picker.NavigateAsync(Path.Combine(root, "不存在")) && picker.CurrentPath == root && picker.ChooseButton.IsEnabled,
+            "目录读取失败保留当前目录和可用选择");
+        await picker.NavigateAsync(Path.Combine(root, "测试 子目录"));
+        check(picker.EmptyText.IsVisible, "空目录显示明确空状态");
+        picker.UpButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); await WaitAsync(() => picker.CurrentPath == root);
+        ThemeManager.Apply(ThemeMode.Dark); picker.UpdateLayout(); Preview.Capture(picker, Path.Combine(output, "18-folder-dark.png"));
+        ThemeManager.Apply(ThemeMode.Light); picker.UpdateLayout(); Preview.Capture(picker, Path.Combine(output, "19-folder-light.png")); picker.Close();
+        var choosing = new FolderPickerWindow(root);
+        choosing.Loaded += async (_, _) => { await WaitAsync(() => choosing.CurrentPath == root); choosing.FoldersList.SelectedItem = choosing.FoldersList.Items.Cast<FolderEntry>().Single(folder => folder.Name == "测试 子目录"); choosing.ChooseButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); };
+        check(choosing.ShowDialog() == true && choosing.SelectedPath == Path.Combine(root, "测试 子目录"), "目录选择确认返回选中子目录");
+
+        var message = new MessageWindow("请检查网络后重试。", "提示"); message.Show(); message.UpdateLayout();
+        check(message.WindowStyle == WindowStyle.None && message.Template.FindName("MaximizeButton", message) is Button { Visibility: Visibility.Collapsed }, "主题提示窗口使用统一标题栏，固定窗口不展示最大化");
+        Preview.Capture(message, Path.Combine(output, "20-message-light.png")); SystemCommands.CloseWindowCommand.Execute(null, message);
+        check(!message.IsVisible, "统一标题栏关闭命令正常关闭窗口");
+
+        // Task 3.2: Non-intrusive clipboard MEGA link banner check (no automatic network requests)
+        var clipStore = new AppStore(Path.Combine(root, "clip"));
+        var clipApiCalls = 0;
+        var clipVm = new MainViewModel(clipStore, () => new CountingApi(() => clipApiCalls++));
+        await clipVm.InitializeAsync();
+        var key = MegaCrypto.Encode(new byte[32]);
+        var sampleLinks = $"https://mega.nz/file/CLIP0001#{key}\nhttps://mega.nz/file/CLIP0002#{key}";
+        clipVm.CheckClipboardText(sampleLinks);
+        check(clipVm.HasClipboardBanner && clipVm.ClipboardLinkCount == 2 && clipApiCalls == 0 && clipVm.ActiveWorkspace == WorkspaceMode.Queue,
+            "剪贴板检测到合法 MEGA 链接时仅展示感知胶囊，不自动弹窗或发起网络请求");
+        clipVm.DismissClipboardBanner.Execute(null);
+        check(!clipVm.HasClipboardBanner, "点击忽略收起剪贴板胶囊");
+        clipVm.CheckClipboardText(sampleLinks);
+        check(!clipVm.HasClipboardBanner, "剪贴板内容未变化时不重复打扰");
+        var sampleLinks2 = $"https://mega.nz/file/CLIP0003#{key}";
+        clipVm.CheckClipboardText(sampleLinks2);
+        check(clipVm.HasClipboardBanner && clipVm.ClipboardLinkCount == 1, "检测到新剪贴板链接时重新展示胶囊");
+        await clipVm.ShutdownAsync();
+
+        await VerifyPointerAsync(output, root, api, ready, check);
+    }
+
+    private static async Task VerifyPointerAsync(string output, string root, IMegaApi api, VideoPreviewResult ready, Action<bool, string> check)
+    {
+        var calls = 0;
+        var studio = new ImportStudioViewModel(() => api, root, (_, _, _) => { calls++; return Task.FromResult(ready); }, null, (_, _, _, _) => Task.CompletedTask);
+        var view = new ImportStudioView { DataContext = studio };
+        var window = new Window { Width = 1120, Height = 700, Content = view };
+        window.SetResourceReference(FrameworkElement.StyleProperty, "DialogWindow");
+        WindowTheme.Apply(window);
+        try
+        {
+            ThemeManager.Apply(ThemeMode.Dark); window.Show(); window.Activate();
+            studio.LoadFiles(Enumerable.Range(0, 30).Select(MakeFile)); studio.LinkEntryExpanded = false; await IdleAsync(window);
+            var scroll = Descendants<ScrollViewer>(view.FileList).First();
+            var viewport = Descendants<ScrollContentPresenter>(scroll).First();
+            var row = studio.Rows[8]; view.FileList.ScrollIntoView(row); await IdleAsync(window);
+            var container = (ListBoxItem)view.FileList.ItemContainerGenerator.ContainerFromItem(row);
+            var generate = Descendants<Button>(container).First(button => Equals(button.Content, "生成预览"));
+            var y = generate.TranslatePoint(new(0, generate.ActualHeight / 2), viewport).Y;
+            scroll.ScrollToVerticalOffset(scroll.VerticalOffset + y - (viewport.ActualHeight - generate.ActualHeight / 2 - 4)); await IdleAsync(window);
+            var before = scroll.VerticalOffset;
+            check(container.TranslatePoint(new(0, container.ActualHeight), viewport).Y > viewport.ActualHeight && generate.TranslatePoint(new(0, generate.ActualHeight), viewport).Y <= viewport.ActualHeight,
+                "复现窗口底部行未完整显示、操作按钮仍可见的布局");
+            Preview.Capture(window, Path.Combine(output, "17-partial-row-dark.png"));
+            PointerScrollGuard.SetEnabled(container, false); container.Focus(); container.BringIntoView(); await IdleAsync(window);
+            check(scroll.VerticalOffset > before + 1, "关闭防护时可复现焦点使半露出行自动滚动的问题");
+            view.ImportSearchBox.Focus(); scroll.ScrollToVerticalOffset(before); await IdleAsync(window); PointerScrollGuard.SetEnabled(container, true);
+            await ClickAsync(generate, viewport); await WaitAsync(() => calls == 1 && row.HasPreview); await IdleAsync(window);
+            check(Math.Abs(scroll.VerticalOffset - before) < 1 && calls == 1, "半露出行的鼠标按下与焦点路由保持命中目标，生成按钮只执行一次");
+            await ClickAsync(generate, viewport); await WaitAsync(() => calls == 2 && !row.PreviewBusy);
+            check(Math.Abs(scroll.VerticalOffset - before) < 1, "重新生成按钮同样一次点击生效，不跳转列表");
+            scroll.ScrollToVerticalOffset(scroll.VerticalOffset + 40); await IdleAsync(window);
+            var checkbox = Descendants<CheckBox>(container).Single(); var included = row.Included;
+            await ClickAsync(checkbox, viewport); check(row.Included != included, "统一复选框在输入路由后仍可切换文件勾选");
+            var next = studio.Rows[10]; view.FileList.ScrollIntoView(next); await IdleAsync(window);
+            var nextContainer = (ListBoxItem)view.FileList.ItemContainerGenerator.ContainerFromItem(next);
+            scroll.ScrollToVerticalOffset(before); await IdleAsync(window);
+            var nextButton = Descendants<Button>(nextContainer).First(button => Equals(button.Content, "生成预览"));
+            nextButton.Focus(); await IdleAsync(window);
+            check(scroll.VerticalOffset > before + 1, "键盘聚焦下方按钮仍会滚入视野，未全局禁止 BringIntoView");
+            before = scroll.VerticalOffset;
+            viewport.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, -120) { RoutedEvent = Mouse.MouseWheelEvent });
+            await IdleAsync(window);
+            var delta = scroll.VerticalOffset - before;
+            check(delta > 0 && delta < nextContainer.ActualHeight && VirtualizingPanel.GetIsVirtualizing(view.FileList), "滚轮事件按像素连续移动，小于一行高度，并保留列表虚拟化");
+            ThemeManager.Apply(ThemeMode.Light); window.UpdateLayout(); Preview.Capture(window, Path.Combine(output, "21-interaction-light.png"));
+            SystemCommands.MaximizeWindowCommand.Execute(null, window); await IdleAsync(window);
+            check(window.WindowState == WindowState.Maximized, "新标题栏最大化命令可用");
+            SystemCommands.MaximizeWindowCommand.Execute(null, window); await IdleAsync(window);
+            check(window.WindowState == WindowState.Normal, "新标题栏还原命令可用");
+        }
+        finally { window.Close(); studio.Dispose(); }
+    }
+    private static RemoteFile MakeFile(int index) => new($"TEST{index:0000}", "", $"视频 {index:00} · 测试文件.mp4", 1000);
+    private static async Task ClickAsync(FrameworkElement target, ScrollContentPresenter viewport)
+    {
+        var point = target.TranslatePoint(new(target.ActualWidth / 2, target.ActualHeight / 2), viewport);
+        target.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = Mouse.PreviewMouseDownEvent });
+        target.Focus();
+        DependencyObject? item = target;
+        while (item is not null && item is not ListBoxItem) item = VisualTreeHelper.GetParent(item);
+        (item as ListBoxItem)?.BringIntoView(); target.BringIntoView(); await IdleAsync(Window.GetWindow(target));
+        DependencyObject? hit = VisualTreeHelper.HitTest(viewport, point)?.VisualHit;
+        while (hit is not null && !ReferenceEquals(hit, target)) hit = VisualTreeHelper.GetParent(hit);
+        if (hit is null) throw new InvalidOperationException("鼠标按下与松开之间控件离开了原命中位置。");
+        if (target is Button button) button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        else if (target is CheckBox checkbox)
+        { var toggle = (System.Windows.Automation.Provider.IToggleProvider)new System.Windows.Automation.Peers.CheckBoxAutomationPeer(checkbox).GetPattern(System.Windows.Automation.Peers.PatternInterface.Toggle); toggle.Toggle(); }
+        await IdleAsync(Window.GetWindow(target));
+    }
+    private static IEnumerable<T> Descendants<T>(DependencyObject parent) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        { var child = VisualTreeHelper.GetChild(parent, i); if (child is T match) yield return match; foreach (var descendant in Descendants<T>(child)) yield return descendant; }
+    }
+    private static Task IdleAsync(Window window) => window.Dispatcher.InvokeAsync(() => window.UpdateLayout(), DispatcherPriority.ApplicationIdle).Task;
+    private static async Task WaitAsync(Func<bool> ready)
+    { var watch = Stopwatch.StartNew(); while (!ready()) { if (watch.Elapsed > TimeSpan.FromSeconds(8)) throw new TimeoutException("等待交互验证状态超时。"); await Task.Delay(10); } }
+    private sealed class LocalApi : IMegaApi
+    {
+        public Task<IReadOnlyList<RemoteFile>> ExpandAsync(MegaLink link, CancellationToken ct) => throw new NotSupportedException();
+        public Task<ResolvedFile> ResolveAsync(RemoteFile file, CancellationToken ct) => throw new NotSupportedException();
+    }
+    private sealed class CountingApi(Action onCall) : IMegaApi
+    {
+        public Task<IReadOnlyList<RemoteFile>> ExpandAsync(MegaLink link, CancellationToken ct) { onCall(); return Task.FromResult<IReadOnlyList<RemoteFile>>([]); }
+        public Task<ResolvedFile> ResolveAsync(RemoteFile file, CancellationToken ct) => throw new NotSupportedException();
+    }
+}

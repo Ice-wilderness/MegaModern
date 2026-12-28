@@ -1,0 +1,246 @@
+<UserControl x:Class="MegaModern.App.PreferencesView" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <UserControl.Resources>
+    <Style x:Key="SettingsCard" TargetType="Border">
+      <Setter Property="Background" Value="{DynamicResource Surface}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Hairline}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="Padding" Value="18,14" />
+      <Setter Property="Margin" Value="0,0,0,8" />
+    </Style>
+    <Style x:Key="SectionTitle" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+      <Setter Property="Margin" Value="2,16,0,8" />
+    </Style>
+  </UserControl.Resources>
+
+  <Grid Margin="24,18,24,14">
+    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+
+    <!-- Header -->
+    <Grid Margin="0,0,0,12">
+      <StackPanel>
+        <TextBlock Text="偏好设置" FontSize="24" FontWeight="SemiBold" />
+        <TextBlock Text="所有设置更改后即刻生效并自动保存。" FontSize="11" Foreground="{DynamicResource Muted}" Margin="0,4,0,0" />
+      </StackPanel>
+    </Grid>
+
+    <!-- Inline Validation Banner -->
+    <Border Grid.Row="1" Background="{DynamicResource WarningSoft}" BorderBrush="{DynamicResource Warning}" BorderThickness="1" CornerRadius="8" Padding="12,8" Margin="0,0,0,10" Visibility="{Binding HasValidationError, Converter={StaticResource BoolVisibility}}">
+      <TextBlock x:Name="ErrorText" Text="{Binding ValidationError}" Foreground="{DynamicResource Warning}" FontSize="11" TextWrapping="Wrap" />
+    </Border>
+
+    <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel MaxWidth="860" HorizontalAlignment="Stretch" Margin="0,0,12,18">
+
+        <!-- Section 1: Appearance & Experience -->
+        <TextBlock Text="外观与体验" Style="{StaticResource SectionTitle}" Margin="2,2,0,8" />
+
+        <Border Style="{StaticResource SettingsCard}">
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+            <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+              <TextBlock Text="界面主题" FontSize="13" FontWeight="Medium" />
+              <TextBlock Text="默认跟随 Windows 深浅配色，切换后立即应用至全部工作区。" FontSize="11" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0" />
+            </StackPanel>
+            <Border Grid.Column="1" Background="{DynamicResource Sidebar}" BorderBrush="{DynamicResource Hairline}" BorderThickness="1" CornerRadius="7" Padding="3" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal">
+                <RadioButton x:Name="ThemeSystemRadio" Content="跟随系统" GroupName="PrefTheme" Style="{StaticResource SegmentedButton}" Padding="11,5" FontSize="11" IsChecked="{Binding IsThemeSystem, Mode=TwoWay}" />
+                <RadioButton x:Name="ThemeLightRadio" Content="浅色" GroupName="PrefTheme" Style="{StaticResource SegmentedButton}" Padding="11,5" FontSize="11" IsChecked="{Binding IsThemeLight, Mode=TwoWay}" />
+                <RadioButton x:Name="ThemeDarkRadio" Content="深色" GroupName="PrefTheme" Style="{StaticResource SegmentedButton}" Padding="11,5" FontSize="11" IsChecked="{Binding IsThemeDark, Mode=TwoWay}" />
+              </StackPanel>
+            </Border>
+          </Grid>
+        </Border>
+
+        <Border Style="{StaticResource SettingsCard}">
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+            <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+              <TextBlock Text="队列列表密度与分组" FontSize="13" FontWeight="Medium" />
+              <TextBlock Text="可在舒适卡片与高密度紧凑单行间切换，支持按文件夹/批次折叠分组。" FontSize="11" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+              <CheckBox Content="按批次分组" IsChecked="{Binding GroupByBatch, Mode=TwoWay}" Margin="0,0,12,0" FontSize="11" VerticalAlignment="Center" />
+              <Border Background="{DynamicResource Sidebar}" BorderBrush="{DynamicResource Hairline}" BorderThickness="1" CornerRadius="7" Padding="3">
+                <StackPanel Orientation="Horizontal">
+                  <RadioButton Content="舒适" GroupName="PrefDensity" Style="{StaticResource SegmentedButton}" Padding="10,5" FontSize="11" IsChecked="{Binding IsDensityComfortable, Mode=TwoWay}" />
+                  <RadioButton Content="紧凑" GroupName="PrefDensity" Style="{StaticResource SegmentedButton}" Padding="10,5" FontSize="11" IsChecked="{Binding IsDensityCompact, Mode=TwoWay}" />
+                </StackPanel>
+              </Border>
+            </StackPanel>
+          </Grid>
+        </Border>
+
+        <Border Style="{StaticResource SettingsCard}">
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+            <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+              <TextBlock Text="窗口位置与大小记忆" FontSize="13" FontWeight="Medium" />
+              <TextBlock Text="自动记忆主窗口位置、尺寸与最大化状态；屏幕变更时自动约束到可见区域。" FontSize="11" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0" />
+            </StackPanel>
+            <Button x:Name="ResetLayoutButton" Grid.Column="1" Content="重置窗口布局" Click="ResetLayoutClick" Padding="13,7" FontSize="11" VerticalAlignment="Center" />
+          </Grid>
+        </Border>
+
+        <!-- Section 2: Download & Transfer -->
+        <TextBlock Text="下载与传输" Style="{StaticResource SectionTitle}" />
+
+        <Border Style="{StaticResource SettingsCard}">
+          <Grid>
+            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+              <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                <TextBlock Text="默认下载目录" FontSize="13" FontWeight="Medium" />
+                <TextBlock x:Name="DownloadDirectoryText" Text="{Binding DownloadDirectory}" FontSize="11" Foreground="{DynamicResource Muted}" TextTrimming="CharacterEllipsis" ToolTip="{Binding DownloadDirectory}" Margin="0,3,0,0" />
+              </StackPanel>
+              <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button Content="打开" Style="{StaticResource QuietButton}" Click="OpenDownloadsClick" Padding="10,6" FontSize="11" Margin="0,0,6,0" />
+                <Button x:Name="ChooseDirectoryButton" Content="选择目录" Click="ChooseDirectoryClick" Padding="12,6" FontSize="11" />
+              </StackPanel>
+            </Grid>
+          </Grid>
+        </Border>
+
+        <Border Style="{StaticResource SettingsCard}">
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+            <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+              <TextBlock Text="同时下载的文件数" FontSize="13" FontWeight="Medium" />
+              <TextBlock Text="并行执行的下载任务上限（1–5 个）。" FontSize="11" Foreground="{DynamicResource Muted}" Margin="0,3,0,0" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+              <Button x:Name="ParallelDecButton" Content="−" Width="30" Height="30" Padding="0" Click="ParallelDecClick" IsEnabled="{Binding CanDecreaseParallel}" AutomationProperties.Name="减少同时下载文件数" />
+              <TextBlock x:Name="ParallelValueText" Text="{Binding ParallelFiles}" Style="{StaticResource TabularNumberText}" Width="36" TextAlignment="Center" VerticalAlignment="Center" FontSize="14" FontWeight="SemiBold" />
+              <Button x:Name="ParallelIncButton" Content="+" Width="30" Height="30" Padding="0" Click="ParallelIncClick" IsEnabled="{Binding CanIncreaseParallel}" AutomationProperties.Name="增加同时下载文件数" />
+            </StackPanel>
+          </Grid>
+        </Border>
+
+        <Border Style="{StaticResource SettingsCard}">
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+            <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+              <TextBlock Text="每文件连接数" FontSize="13" FontWeight="Medium" />
+              <TextBlock Text="单个下载任务同时建立的分块传输连接数（1–8 条）。" FontSize="11" Foreground="{DynamicResource Muted}" Margin="0,3,0,0" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+              <Button x:Name="ConnectionsDecButton" Content="−" Width="30" Height="30" Padding="0" Click="ConnectionsDecClick" IsEnabled="{Binding CanDecreaseConnections}" AutomationProperties.Name="减少每文件连接数" />
+              <TextBlock x:Name="ConnectionsValueText" Text="{Binding Connections}" Style="{StaticResource TabularNumberText}" Width="36" TextAlignment="Center" VerticalAlignment="Center" FontSize="14" FontWeight="SemiBold" />
+              <Button x:Name="ConnectionsIncButton" Content="+" Width="30" Height="30" Padding="0" Click="ConnectionsIncClick" IsEnabled="{Binding CanIncreaseConnections}" AutomationProperties.Name="增加每文件连接数" />
+            </StackPanel>
+          </Grid>
+        </Border>
+
+        <Border Style="{StaticResource SettingsCard}">
+          <StackPanel>
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+              <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                <TextBlock Text="全局下载限速" FontSize="13" FontWeight="Medium" />
+                <TextBlock Text="{Binding SpeedSummary}" Style="{StaticResource TabularNumberText}" FontSize="11" Foreground="{DynamicResource Accent}" Margin="0,3,0,0" />
+              </StackPanel>
+              <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBox x:Name="SpeedLimitBox" Text="{Binding CustomSpeedText, UpdateSourceTrigger=PropertyChanged}" Width="110" Padding="9,6" FontSize="11" Tag="KB/s (0=不限)" AutomationProperties.Name="全局下载限速 KB每秒" />
+                <Button x:Name="ApplySpeedButton" Content="应用" Style="{StaticResource PrimaryButton}" Click="ApplySpeedClick" Padding="12,6" FontSize="11" Margin="8,0,0,0" />
+              </StackPanel>
+            </Grid>
+            <WrapPanel Margin="0,10,0,0">
+              <Button Content="不限速" Style="{StaticResource CapsuleButton}" Margin="0,0,6,0" Tag="0" Click="SpeedPresetClick" />
+              <Button Content="2 MB/s" Style="{StaticResource CapsuleButton}" Margin="0,0,6,0" Tag="2048" Click="SpeedPresetClick" />
+              <Button Content="5 MB/s" Style="{StaticResource CapsuleButton}" Margin="0,0,6,0" Tag="5120" Click="SpeedPresetClick" />
+              <Button Content="10 MB/s" Style="{StaticResource CapsuleButton}" Margin="0,0,6,0" Tag="10240" Click="SpeedPresetClick" />
+            </WrapPanel>
+          </StackPanel>
+        </Border>
+
+        <!-- Section 3: Video Preview -->
+        <TextBlock Text="视频预览" Style="{StaticResource SectionTitle}" />
+
+        <Border Style="{StaticResource SettingsCard}">
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+            <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+              <TextBlock Text="批量预览并发数" FontSize="13" FontWeight="Medium" />
+              <TextBlock Text="同时提取 6 帧截图的视频个数（1–8 个），每视频流量预算保持 48 MiB 上限。" FontSize="11" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+              <Button x:Name="PreviewConcurrencyDecButton" Content="−" Width="30" Height="30" Padding="0" Click="PreviewConcurrencyDecClick" IsEnabled="{Binding CanDecreasePreviewConcurrency}" AutomationProperties.Name="减少预览并发" />
+              <TextBlock x:Name="PreviewConcurrencyValueText" Text="{Binding PreviewConcurrency}" Style="{StaticResource TabularNumberText}" Width="36" TextAlignment="Center" VerticalAlignment="Center" FontSize="14" FontWeight="SemiBold" />
+              <Button x:Name="PreviewConcurrencyIncButton" Content="+" Width="30" Height="30" Padding="0" Click="PreviewConcurrencyIncClick" IsEnabled="{Binding CanIncreasePreviewConcurrency}" AutomationProperties.Name="增加预览并发" />
+            </StackPanel>
+          </Grid>
+        </Border>
+
+        <Border Style="{StaticResource SettingsCard}">
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+            <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+              <TextBlock Text="单视频读取连接数" FontSize="13" FontWeight="Medium" />
+              <TextBlock Text="单个视频生成稀疏预览时的并行读取连接数（1–8 条），独立于正式下载连接数。" FontSize="11" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+              <Button x:Name="PreviewConnectionsDecButton" Content="−" Width="30" Height="30" Padding="0" Click="PreviewConnectionsDecClick" IsEnabled="{Binding CanDecreasePreviewConnections}" AutomationProperties.Name="减少单视频读取连接数" />
+              <TextBlock x:Name="PreviewConnectionsValueText" Text="{Binding PreviewConnections}" Style="{StaticResource TabularNumberText}" Width="36" TextAlignment="Center" VerticalAlignment="Center" FontSize="14" FontWeight="SemiBold" />
+              <Button x:Name="PreviewConnectionsIncButton" Content="+" Width="30" Height="30" Padding="0" Click="PreviewConnectionsIncClick" IsEnabled="{Binding CanIncreasePreviewConnections}" AutomationProperties.Name="增加单视频读取连接数" />
+            </StackPanel>
+          </Grid>
+        </Border>
+
+        <!-- Section 4: Behavior & Advanced -->
+        <TextBlock Text="行为与高级" Style="{StaticResource SectionTitle}" />
+
+        <Border Style="{StaticResource SettingsCard}">
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+            <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+              <TextBlock Text="关闭主窗口时" FontSize="13" FontWeight="Medium" />
+              <TextBlock Text="隐藏到托盘可保持后台下载不中断；双击托盘图标可随时恢复。" FontSize="11" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0" />
+            </StackPanel>
+            <Border Grid.Column="1" Background="{DynamicResource Sidebar}" BorderBrush="{DynamicResource Hairline}" BorderThickness="1" CornerRadius="7" Padding="3" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal">
+                <RadioButton Content="隐藏到托盘" GroupName="PrefClose" Style="{StaticResource SegmentedButton}" Padding="10,5" FontSize="11" IsChecked="{Binding IsCloseHideToTray, Mode=TwoWay}" />
+                <RadioButton Content="退出程序" GroupName="PrefClose" Style="{StaticResource SegmentedButton}" Padding="10,5" FontSize="11" IsChecked="{Binding IsCloseExit, Mode=TwoWay}" />
+              </StackPanel>
+            </Border>
+          </Grid>
+        </Border>
+
+        <Border Style="{StaticResource SettingsCard}">
+          <StackPanel>
+            <CheckBox Content="窗口获焦时轻柔感知剪贴板中的 MEGA 链接（仅提示胶囊，不自动解析）" IsChecked="{Binding ClipboardWatchEnabled, Mode=TwoWay}" FontSize="12" Margin="0,2,0,8" />
+            <CheckBox Content="移除任务时默认勾选“同时将本地文件移至回收站”" IsChecked="{Binding DeleteLocalFilesOnRemove, Mode=TwoWay}" FontSize="12" Margin="0,2,0,2" />
+          </StackPanel>
+        </Border>
+
+        <Border Style="{StaticResource SettingsCard}">
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+            <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+              <TextBlock Text="MEGA 应用密钥（可选）" FontSize="13" FontWeight="Medium" />
+              <TextBlock Text="留空时不向接口发送此字段，通常无需填写。" FontSize="11" Foreground="{DynamicResource Muted}" Margin="0,3,0,0" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+              <TextBox x:Name="AppKeyBox" Text="{Binding AppKeyText, UpdateSourceTrigger=PropertyChanged}" Width="170" Padding="9,6" FontSize="11" Tag="留空" AutomationProperties.Name="MEGA 应用密钥" />
+              <Button Content="保存" Click="SaveAppKeyClick" Padding="11,6" FontSize="11" Margin="8,0,0,0" />
+            </StackPanel>
+          </Grid>
+        </Border>
+
+        <Border Style="{StaticResource SettingsCard}">
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+            <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+              <TextBlock Text="本地队列与配置数据目录" FontSize="13" FontWeight="Medium" />
+              <TextBlock Text="{Binding DataDirectory}" FontSize="11" Foreground="{DynamicResource Muted}" TextTrimming="CharacterEllipsis" ToolTip="{Binding DataDirectory}" Margin="0,3,0,0" />
+            </StackPanel>
+            <Button Grid.Column="1" Content="打开数据目录" Click="OpenDataDirectoryClick" Padding="12,6" FontSize="11" VerticalAlignment="Center" />
+          </Grid>
+        </Border>
+      </StackPanel>
+    </ScrollViewer>
+  </Grid>
+</UserControl>

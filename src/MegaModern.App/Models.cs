@@ -45,7 +45,22 @@ public sealed class TransferItem : Observable
     private string error = "";
     private string activityDetail = "";
     private bool isRemoving;
+    private bool isDragging;
+    private bool isSourceCopied;
+    private int copyFeedbackVersion;
     public bool IsRemoving { get => isRemoving; set { if (Set(ref isRemoving, value)) { Refresh(); CommandManager.InvalidateRequerySuggested(); } } }
+    public bool IsDragging { get => isDragging; set => Set(ref isDragging, value); }
+    public bool IsSourceCopied { get => isSourceCopied; private set { if (Set(ref isSourceCopied, value)) Notify(nameof(CopySourceLabel)); } }
+    public string CopySourceLabel => isSourceCopied ? "✓ 已复制" : "复制来源";
+    public async void MarkCopiedTransient(int durationMs = 1600)
+    {
+        var version = unchecked(++copyFeedbackVersion);
+        IsSourceCopied = true;
+        if (durationMs <= 0) return;
+        await Task.Delay(durationMs);
+        if (copyFeedbackVersion == version) IsSourceCopied = false;
+    }
+    internal void ClearCopiedState() { unchecked { copyFeedbackVersion++; } IsSourceCopied = false; }
     public TransferState State { get => state; set { if (Set(ref state, value)) Refresh(); } }
     public long Completed { get => completed; set { if (Set(ref completed, value)) Refresh(); } }
     public double Speed { get => speed; set { if (Set(ref speed, value)) Refresh(); } }
@@ -99,6 +114,7 @@ public sealed class TransferItem : Observable
         FileCategory.Document => "CatDocumentSoft", FileCategory.Application => "CatAppSoft", FileCategory.Image => "CatImageSoft", _ => "CatOtherSoft"
     });
     public string Extension => System.IO.Path.GetExtension(Name).TrimStart('.').ToUpperInvariant() is { Length: > 0 } ext ? ext[..Math.Min(ext.Length, 4)] : "FILE";
+    public string CategoryGlyph => AddFileRow.CategoryGlyphFor(Category);
     public string RelativeDirectory => Remote.RelativeDirectory ?? "";
     public double Percentage => Remote.Size == 0 ? (State is TransferState.Completed ? 100 : 0) : Math.Clamp(Completed * 100d / Remote.Size, 0, 100);
     public double ProgressValue => State == TransferState.Repairing ? Verification : Percentage;
@@ -116,6 +132,30 @@ public sealed class TransferItem : Observable
         TransferState.Completed => "Success", TransferState.Failed or TransferState.Quota or TransferState.Repairing => "Warning",
         TransferState.Downloading or TransferState.Verifying => "Accent", _ => "Muted"
     });
+    public System.Windows.Media.Brush StatusBrush => ThemeManager.GetBrush(State switch
+    {
+        TransferState.Completed => "Success",
+        TransferState.Failed or TransferState.Quota or TransferState.Repairing => "Warning",
+        TransferState.Downloading or TransferState.Verifying or TransferState.Resolving => "Accent",
+        _ => "Muted"
+    });
+    public System.Windows.Media.Brush StatusSoftBrush => ThemeManager.GetBrush(State switch
+    {
+        TransferState.Completed => "SuccessSoft",
+        TransferState.Failed or TransferState.Quota or TransferState.Repairing => "WarningSoft",
+        TransferState.Downloading or TransferState.Verifying or TransferState.Resolving => "AccentSoft",
+        _ => "Sidebar"
+    });
+    public string StatusGlyph => State switch
+    {
+        TransferState.Completed => "\uE73E",
+        TransferState.Downloading => "\uE896",
+        TransferState.Verifying or TransferState.Repairing => "\uE895",
+        TransferState.Resolving => "\uE946",
+        TransferState.Failed or TransferState.Quota => "\uE7BA",
+        TransferState.Paused or TransferState.Pausing => "\uE769",
+        _ => "\uE823"
+    };
     public string Detail => State switch
     {
         TransferState.Quota => !string.IsNullOrEmpty(ActivityDetail) ? ActivityDetail : !string.IsNullOrEmpty(Error) ? UserText.Compact(Error) : "等待配额恢复",
@@ -137,9 +177,10 @@ public sealed class TransferItem : Observable
         TransferState.Queued => "暂停", TransferState.Pausing => "暂停中", TransferState.Quota => "暂停等待", TransferState.Failed => "重试", _ => "继续"
     };
     public bool IsActive => State is TransferState.Downloading or TransferState.Resolving or TransferState.Verifying or TransferState.Pausing or TransferState.Repairing;
+    public bool IsBusyPhase => State is TransferState.Resolving or TransferState.Verifying or TransferState.Repairing;
     public void Refresh()
     {
-        foreach (var property in new[] { nameof(Name), nameof(CategoryBrush), nameof(CategorySoftBrush), nameof(Percentage), nameof(ProgressValue), nameof(ProgressText), nameof(SizeText), nameof(SpeedText), nameof(StatusText), nameof(StatusColor), nameof(Detail), nameof(DetailsText), nameof(ActionLabel), nameof(IsActive), nameof(HasError), nameof(HasRepairOrVerifyDetail), nameof(RepairSummaryText) }) Notify(property);
+        foreach (var property in new[] { nameof(Name), nameof(CategoryBrush), nameof(CategorySoftBrush), nameof(CategoryGlyph), nameof(Percentage), nameof(ProgressValue), nameof(ProgressText), nameof(SizeText), nameof(SpeedText), nameof(StatusText), nameof(StatusColor), nameof(StatusBrush), nameof(StatusSoftBrush), nameof(StatusGlyph), nameof(Detail), nameof(DetailsText), nameof(ActionLabel), nameof(IsActive), nameof(IsBusyPhase), nameof(HasError), nameof(HasRepairOrVerifyDetail), nameof(RepairSummaryText) }) Notify(property);
     }
 }
 
@@ -180,12 +221,53 @@ public sealed class TransferGroupHeader(string batchId, string title) : Observab
 }
 
 public enum ToastSeverity { Info, Success, Warning, Error }
-public sealed class ToastMessage(string message, ToastSeverity severity = ToastSeverity.Info, bool sticky = false)
+public sealed class ToastMessage : Observable
 {
+    private readonly double totalDurationMs;
+    private double remainingMs;
+    private bool isHovered;
+    private bool isClosing;
+    private readonly Action? onAction;
+    private readonly Action<ToastMessage>? requestDismiss;
+
+    public ToastMessage(string message, ToastSeverity severity = ToastSeverity.Info, bool sticky = false,
+        string? actionLabel = null, Action? onAction = null, Action<ToastMessage>? requestDismiss = null, double durationMs = 4200)
+    {
+        Message = message;
+        Severity = severity;
+        Sticky = sticky;
+        ActionLabel = actionLabel;
+        this.onAction = onAction;
+        this.requestDismiss = requestDismiss;
+        totalDurationMs = Math.Max(500, durationMs);
+        remainingMs = totalDurationMs;
+        ActionCommand = new ActionCommand(_ =>
+        {
+            this.onAction?.Invoke();
+            this.requestDismiss?.Invoke(this);
+        }, _ => HasAction);
+    }
+
     public Guid Id { get; } = Guid.NewGuid();
-    public string Message { get; } = message;
-    public ToastSeverity Severity { get; } = severity;
-    public bool Sticky { get; } = sticky;
+    public string Message { get; }
+    public ToastSeverity Severity { get; }
+    public bool Sticky { get; }
+    public string? ActionLabel { get; }
+    public ICommand ActionCommand { get; }
+    public bool HasAction => !string.IsNullOrWhiteSpace(ActionLabel) && onAction is not null;
+    public bool ShowCountdown => !Sticky;
+    public bool IsHovered { get => isHovered; set => Set(ref isHovered, value); }
+    public bool IsClosing { get => isClosing; internal set => Set(ref isClosing, value); }
+    public double RemainingPercent => Sticky ? 100.0 : Math.Clamp(remainingMs / totalDurationMs * 100.0, 0.0, 100.0);
+
+    public bool Advance(double elapsedMs)
+    {
+        if (Sticky || IsHovered || IsClosing || elapsedMs <= 0) return false;
+        remainingMs = Math.Max(0, remainingMs - elapsedMs);
+        Notify(nameof(RemainingPercent));
+        return remainingMs <= 0;
+    }
+
     public string Glyph => Severity switch
     {
         ToastSeverity.Success => "\uE73E",
@@ -199,6 +281,13 @@ public sealed class ToastMessage(string message, ToastSeverity severity = ToastS
         ToastSeverity.Warning => "Warning",
         ToastSeverity.Error => "Danger",
         _ => "Accent"
+    });
+    public System.Windows.Media.Brush SoftBrush => ThemeManager.GetBrush(Severity switch
+    {
+        ToastSeverity.Success => "SuccessSoft",
+        ToastSeverity.Warning => "WarningSoft",
+        ToastSeverity.Error => "DangerSoft",
+        _ => "AccentSoft"
     });
 }
 
@@ -223,6 +312,6 @@ public sealed record AppSettings(string DownloadDirectory, int ParallelFiles = 3
     int AddWindowWidth = 1260, int AddWindowHeight = 860, bool AddStartMaximized = false,
     bool DeleteLocalFilesOnRemove = false, WindowCloseAction CloseAction = WindowCloseAction.HideToTray, int PreviewConcurrency = 2, int PreviewConnections = 3,
     double? WindowLeft = null, double? WindowTop = null, QueueDensity QueueDensity = QueueDensity.Comfortable, bool GroupByBatch = true, bool ClipboardWatchEnabled = true,
-    bool AutoCheckUpdates = true);
+    bool AutoCheckUpdates = true, bool EnableAnimations = true);
 public sealed record SavedTransfer(Guid Id, RemoteFile Remote, string Destination, DateTimeOffset Added, TransferState State, long Completed, string Error,
     string? BatchId = null, string? BatchTitle = null, int SortOrder = 0);

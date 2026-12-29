@@ -131,11 +131,21 @@ internal static class PreviewBrowserVerification
             await IdleAsync(main);
             check(main.Lightbox.IsOpen && main.Lightbox.CurrentIndex == 0, "选片台 Enter 键在当前主窗口内打开页内 Lightbox 灯箱");
 
-            // Lightbox frame navigation, zoom, Esc closes only Lightbox
+            // Lightbox frame navigation, zoom, Esc closes only Lightbox (including animated path check)
             SendKey(main.Lightbox, Key.Right);
             check(main.Lightbox.CurrentIndex == 1, "灯箱内 → 键切换下一张预览帧");
             main.Lightbox.SetZoom(2.0);
             check(Math.Abs(main.Lightbox.ZoomLevel - 2.0) < 0.01, "灯箱支持多倍率缩放查看细节");
+            var prevPreviewForLightbox = WindowTheme.PreviewRenderMode;
+            var prevSysForLightbox = FluentMotion.SystemAnimationProvider;
+            try
+            {
+                WindowTheme.PreviewRenderMode = false; FluentMotion.SystemAnimationProvider = () => true;
+                main.Lightbox.Navigate(1);
+                main.Lightbox.SetZoom(1.5);
+                check(main.Lightbox.CurrentIndex == 2 && Math.Abs(main.Lightbox.ZoomLevel - 1.5) < 0.01, "启用动效时灯箱平滑切帧与缓动插值缩放保持索引与目标倍率同步");
+            }
+            finally { WindowTheme.PreviewRenderMode = prevPreviewForLightbox; FluentMotion.SystemAnimationProvider = prevSysForLightbox; }
             SendKey(main.Lightbox, Key.Escape);
             await IdleAsync(main);
             check(!main.Lightbox.IsOpen && studioVm.IsImportWorkspace && ReferenceEquals(studio.FocusedRow, studio.Rows[1]),

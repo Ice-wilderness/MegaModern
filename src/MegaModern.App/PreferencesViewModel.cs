@@ -33,6 +33,8 @@ public sealed class PreferencesViewModel : Observable
     public bool IsDensityCompact { get => Settings.QueueDensity == QueueDensity.Compact; set { if (value) _ = main.SetQueueDensityAsync(QueueDensity.Compact); } }
 
     public bool GroupByBatch { get => Settings.GroupByBatch; set => _ = main.SetGroupByBatchAsync(value); }
+    public bool EnableAnimations { get => Settings.EnableAnimations; set => _ = SetEnableAnimationsAsync(value); }
+    public Task SetEnableAnimationsAsync(bool value) => SaveAsync(Settings with { EnableAnimations = value });
     public bool ClipboardWatchEnabled { get => Settings.ClipboardWatchEnabled; set => _ = SaveAsync(Settings with { ClipboardWatchEnabled = value }); }
     public bool AutoCheckUpdates { get => Settings.AutoCheckUpdates; set => _ = SaveAsync(Settings with { AutoCheckUpdates = value }); }
     public bool DeleteLocalFilesOnRemove { get => Settings.DeleteLocalFilesOnRemove; set => _ = SaveAsync(Settings with { DeleteLocalFilesOnRemove = value }); }
@@ -151,7 +153,7 @@ public sealed class PreferencesViewModel : Observable
         foreach (var p in new[]
         {
             nameof(Settings), nameof(IsThemeSystem), nameof(IsThemeLight), nameof(IsThemeDark),
-            nameof(IsDensityComfortable), nameof(IsDensityCompact), nameof(GroupByBatch),
+            nameof(IsDensityComfortable), nameof(IsDensityCompact), nameof(GroupByBatch), nameof(EnableAnimations),
             nameof(ClipboardWatchEnabled), nameof(AutoCheckUpdates), nameof(DeleteLocalFilesOnRemove),
             nameof(IsCloseHideToTray), nameof(IsCloseExit), nameof(DownloadDirectory),
             nameof(ParallelFiles), nameof(Connections), nameof(PreviewConcurrency), nameof(PreviewConnections),

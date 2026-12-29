@@ -7,6 +7,13 @@ namespace MegaModern.App;
 public static class TextBoxActions
 {
     public static RoutedUICommand Clear { get; } = new("清空输入", nameof(Clear), typeof(TextBoxActions));
+
+    public static readonly DependencyProperty LeadingGlyphProperty = DependencyProperty.RegisterAttached(
+        "LeadingGlyph", typeof(string), typeof(TextBoxActions), new PropertyMetadata(""));
+
+    public static string GetLeadingGlyph(DependencyObject obj) => (string)obj.GetValue(LeadingGlyphProperty);
+    public static void SetLeadingGlyph(DependencyObject obj, string value) => obj.SetValue(LeadingGlyphProperty, value);
+
     static TextBoxActions()
     {
         CommandManager.RegisterClassCommandBinding(typeof(TextBox), new CommandBinding(Clear,

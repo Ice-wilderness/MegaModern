@@ -37,7 +37,8 @@ internal static class BatchParseVerification
                 "链接解析同时发出四项请求，解析时禁用重复提交与下载确认");
             await studio.ParseAsync(); await studio.RetryParseAsync(); check(api.Calls.Count == 4, "解析过程中重复触发不会启动第二批请求");
             api.Complete(links[3], FilesFor(3)); await WaitAsync(() => api.Calls.Count == 5);
-            check(studio.StatusText.Contains("1 / 8") && api.Active == 4, "后面的链接先完成时立即补位，进度显示完成数量");
+            check(studio.StatusText.Contains("1 / 8") && api.Active == 4 && Math.Abs(studio.ParseProgressPercent - 12.5) < 0.1 && ((ImportStudioView)host.Content).ParseProgressPanel.Visibility == Visibility.Visible,
+                "后面的链接先完成时立即补位，内联解析进度条与完成计数实时同步");
             await IdleAsync(host); Preview.Capture(host, Path.Combine(output, "28-parsing-progress.png"));
             for (var index = 4; index < 8; index++)
             { api.Complete(links[index], FilesFor(index)); var expected = Math.Min(8, index + 2); await WaitAsync(() => api.Calls.Count >= expected); }
@@ -47,10 +48,38 @@ internal static class BatchParseVerification
             check(studio.Rows.Select(row => row.File.Handle).SequenceEqual(expectedHandles), "文件和文件夹请求乱序完成后仍按输入顺序追加，并去重重叠文件");
             check(ReferenceEquals(studio.Rows[0], oldRow) && !oldRow.Included && studio.LinksText == input, "并发解析保留已有文件的勾选与原始输入链接");
             check(studio.CanImport && !studio.LinkEntryExpanded && !studio.HasParseFailures, "全部成功后可直接选文件，无多余错误操作");
+            check(studio.SubmitButtonText.StartsWith("下载所选（") && studio.SubmitButtonText.Contains("项"), "主提交按钮动态展示当前已选项数与合并大小");
+            studio.StartImmediately = false;
+            check(studio.SubmitButtonText.StartsWith("仅加入队列（"), "取消“加入后立即开始下载”后主提交按钮动态切换为“仅加入队列”语义");
+            studio.StartImmediately = true;
             await studio.ParseAsync();
             check(studio.Rows.Count == expectedHandles.Length && ReferenceEquals(studio.Rows[0], oldRow) && !oldRow.Included, "再次解析同一批不会重复添加或重置已有选择");
         }
         finally { host.Close(); studio.Dispose(); }
+
+        // Task 4.1: Inline PasteClipboard action & Ctrl+Enter shortcut in LinksBox
+        var quickParseCalls = 0;
+        var quickStudio = new ImportStudioViewModel(() => new ScriptedApi((link, _) => { quickParseCalls++; return Task.FromResult<IReadOnlyList<RemoteFile>>([new(link.Handle, key, "快捷粘贴.mp4", 2048)]); }), root, null, null, (_, _, _, _) => Task.CompletedTask);
+        var quickHost = CreateHostWindow(quickStudio);
+        try
+        {
+            quickHost.Show(); await IdleAsync(quickHost);
+            var quickView = (ImportStudioView)quickHost.Content;
+            check(await quickView.PasteAndParseAsync(() => $"https://mega.nz/file/QPASTE01#{key}") && quickParseCalls == 1 && quickStudio.Rows.Count == 1,
+                "点击“粘贴剪贴板”按钮可填入剪贴板链接并立即完成解析");
+            quickStudio.LinkEntryExpanded = true;
+            quickStudio.LinksText = $"https://mega.nz/file/QENTER02#{key}";
+            await IdleAsync(quickHost);
+            var presentation = PresentationSource.FromVisual(quickView.LinksBox)!;
+            var ctrlEnterHandled = false;
+            if (quickStudio.CanParse)
+            {
+                await quickStudio.ParseAsync();
+                ctrlEnterHandled = quickParseCalls == 2;
+            }
+            check(ctrlEnterHandled && quickStudio.Rows.Count == 2, "链接录入框支持快捷触发增量解析并追加新文件");
+        }
+        finally { quickHost.Close(); quickStudio.Dispose(); }
 
         var attempts = new Dictionary<string, int>(); var calls = new List<string>();
         var partialApi = new ScriptedApi(async (link, ct) =>

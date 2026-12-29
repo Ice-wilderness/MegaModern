@@ -66,6 +66,17 @@ public sealed class AddFileRow(RemoteFile file) : Observable
     public string Size => Format.Bytes(File.Size);
     public string RelativeDirectory => File.RelativeDirectory ?? "";
     public string Extension => Path.GetExtension(File.Name).TrimStart('.').ToUpperInvariant() is { Length: > 0 } ext ? ext[..Math.Min(ext.Length, 4)] : "FILE";
+    public string CategoryGlyph => CategoryGlyphFor(Category);
+    public static string CategoryGlyphFor(FileCategory category) => category switch
+    {
+        FileCategory.Video => "\uE714",
+        FileCategory.Audio => "\uE8D6",
+        FileCategory.Archive => "\uE7B8",
+        FileCategory.Document => "\uE8A5",
+        FileCategory.Application => "\uE950",
+        FileCategory.Image => "\uEB9F",
+        _ => "\uE7C3"
+    };
     public string TypeLabel => Category switch
     {
         FileCategory.Video => "视频", FileCategory.Audio => "音频", FileCategory.Archive => "压缩包",

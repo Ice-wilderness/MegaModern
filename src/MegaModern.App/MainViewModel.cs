@@ -22,6 +22,7 @@ public sealed class MainViewModel : Observable
     private readonly Func<IReadOnlyList<string>, Task> deleteLocalFiles;
     public Func<TransferItem, bool, bool?>? ConfirmRemoval { get; set; }
     public Func<IReadOnlyList<TransferItem>, bool, bool?>? ConfirmBatchRemoval { get; set; }
+    internal Action<TransferItem>? LocateFileHandler { get; set; }
     private readonly BandwidthGate bandwidth = new();
     private readonly double[] speedRing = new double[60];
     private double[] speedHistorySnapshot = new double[60];
@@ -38,9 +39,11 @@ public sealed class MainViewModel : Observable
     private readonly Dictionary<Guid, (CancellationTokenSource Cts, Task Work)> running = [];
     private readonly Dictionary<Guid, TaskCompletionSource> pendingRemovals = [];
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private readonly DispatcherTimer toastTimer = new() { Interval = TimeSpan.FromMilliseconds(50) };
     private readonly Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
     private readonly CancellationTokenSource lifetime = new();
     private readonly QuotaWait quotaWait = new();
+    private double quotaBlockInitialSeconds;
     private QuotaEstimate? quotaEstimate;
     private RemoteFile? quotaFile;
     private Task? quotaWork;
@@ -77,6 +80,7 @@ public sealed class MainViewModel : Observable
     public ActionCommand ResumeAll { get; }
     public ActionCommand ClearCompleted { get; }
     public ActionCommand OpenDownloads { get; }
+    public ActionCommand EmptyActionCommand { get; }
     public ActionCommand DismissNotice { get; }
     public ActionCommand DismissToast { get; }
     public ActionCommand FilterCommand { get; }
@@ -131,25 +135,22 @@ public sealed class MainViewModel : Observable
             if (p is TransferItem item)
             {
                 Clipboard.SetText(item.Remote.FolderHandle is null ? $"https://mega.nz/file/{item.Remote.Handle}#{item.Remote.Key}" : $"文件夹内文件：{item.Name}\n保存位置：{item.Destination}");
+                item.MarkCopiedTransient();
                 Inform("已复制到剪贴板。", ToastSeverity.Success);
             }
         }));
         OpenItemFolder = new(p =>
         {
-            if (p is TransferItem item)
-                Safe(() =>
-                {
-                    if (File.Exists(item.Destination)) Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{item.Destination}\"") { UseShellExecute = true });
-                    else OpenDirectory(Path.GetDirectoryName(item.Destination) ?? settings.DownloadDirectory);
-                });
+            if (p is TransferItem item) LocateItemFile(item);
         });
         PrioritizeItem = new(p => { if (p is TransferItem item) _ = PrioritizeAsync([item]); }, p => p is TransferItem { IsRemoving: false });
-        PauseAll = new(_ => { foreach (var item in Items.Where(t => t.IsActive || t.State is TransferState.Queued or TransferState.Quota).ToArray()) Pause(item); Update(); });
-        ResumeAll = new(_ => { foreach (var item in Items.Where(t => !t.IsRemoving && t.State is (TransferState.Paused or TransferState.Failed or TransferState.Quota))) { item.Error = ""; item.State = TransferState.Queued; } Update(); if (quotaWait.IsBlocked) StartQuotaCheck(true); Pump(); });
+        PauseAll = new(_ => { foreach (var item in Items.Where(t => t.IsActive || t.State is TransferState.Queued or TransferState.Quota).ToArray()) Pause(item); Update(); }, _ => CanPauseAll);
+        ResumeAll = new(_ => { foreach (var item in Items.Where(t => !t.IsRemoving && t.State is (TransferState.Paused or TransferState.Failed or TransferState.Quota))) { item.Error = ""; item.State = TransferState.Queued; } Update(); if (quotaWait.IsBlocked) StartQuotaCheck(true); Pump(); }, _ => CanResumeAll);
         ClearCompleted = new(p => { _ = ClearCompletedAsync(); }, _ => !closing && !storageBlocked && !clearingCompleted && Items.Any(t => t.State == TransferState.Completed && !t.IsRemoving));
         OpenDownloads = new(_ => OpenDirectory(settings.DownloadDirectory));
-        DismissNotice = new(_ => { NoticeVisible = false; Toasts.Clear(); });
-        DismissToast = new(p => { if (p is ToastMessage toast) Toasts.Remove(toast); });
+        EmptyActionCommand = new(_ => ExecuteEmptyRecovery());
+        DismissNotice = new(_ => { NoticeVisible = false; toastTimer.Stop(); Toasts.Clear(); });
+        DismissToast = new(p => { if (p is ToastMessage toast) DismissToastCore(toast); });
         FilterCommand = new(p => { ActiveWorkspace = WorkspaceMode.Queue; Filter = p as string ?? "全部任务"; });
         OpenImportWorkspace = new(_ => { ImportStudio.SyncDefaultDirectory(settings.DownloadDirectory); ActiveWorkspace = WorkspaceMode.Import; });
         OpenPreferencesWorkspace = new(_ => ActiveWorkspace = WorkspaceMode.Preferences);
@@ -200,6 +201,7 @@ public sealed class MainViewModel : Observable
         AdjustConnections = new(p => { if (p is string text && int.TryParse(text, out var delta)) _ = ApplyQuickConcurrencyAsync(settings.ParallelFiles, Math.Clamp(settings.Connections + delta, 1, 8)); });
         ThemeManager.Changed += RefreshTheme;
         RefreshQuota = new(_ => StartQuotaCheck(true), _ => !queryingQuota && initialized && !closing);
+        toastTimer.Tick += (_, _) => TickToasts(50);
         timer.Tick += async (_, _) =>
         {
             if (!initialized || closing) return;
@@ -253,14 +255,27 @@ public sealed class MainViewModel : Observable
     public int ClipboardLinkCount { get => clipboardLinkCount; private set { if (Set(ref clipboardLinkCount, value)) Notify(nameof(ClipboardBannerText)); } }
     public string ClipboardBannerText => $"检测到剪贴板中有 {ClipboardLinkCount} 条 MEGA 链接";
     public bool IsEmpty => TasksView.IsEmpty;
-    public string EmptyTitle => !string.IsNullOrWhiteSpace(Search) ? "没有匹配的文件" : Items.Count == 0 ? "暂无下载任务" : "暂无任务";
-    public string EmptyDescription => !string.IsNullOrWhiteSpace(Search) ? "更换关键词或清空搜索。" : Items.Count == 0 ? "添加 MEGA 分享链接以开始下载。" : "";
-    public string EmptyHint => Items.Count == 0 ? "支持文件和文件夹链接" : "";
+    public bool IsSearchEmpty => IsEmpty && !string.IsNullOrWhiteSpace(Search);
+    public bool IsFilteredCategoryEmpty => IsEmpty && string.IsNullOrWhiteSpace(Search) && Items.Count > 0 && Filter != "全部任务";
+    public string EmptyGlyph => IsSearchEmpty ? "\uE721" : IsFilteredCategoryEmpty ? (Filter == "已完成" ? "\uE73E" : Filter == "需要处理" ? "\uE946" : "\uE8FD") : "\uE896";
+    public string EmptyTitle => !string.IsNullOrWhiteSpace(Search) ? "没有匹配的文件" : Items.Count == 0 ? "暂无下载任务" : $"暂无“{Filter}”任务";
+    public string EmptyDescription => !string.IsNullOrWhiteSpace(Search)
+        ? $"未找到包含“{Search.Trim()}”的任务，可更换关键词或清空搜索条件。"
+        : Items.Count == 0 ? "添加 MEGA 分享链接以开始高速下载与视频选片。" : "当前状态分类下没有任务，可切回全部任务查看其他下载进度。";
+    public string EmptyHint => Items.Count == 0 ? "支持单文件、公开文件夹与 .txt 批量链接文件" : $"当前队列共有 {Items.Count} 个任务";
+    public string EmptyActionLabel => IsSearchEmpty ? "清空搜索" : IsFilteredCategoryEmpty ? "查看全部任务" : "新建下载";
+    public bool CanPauseAll => !closing && Items.Any(t => !t.IsRemoving && (t.IsActive || t.State is TransferState.Queued or TransferState.Quota));
+    public bool CanResumeAll => !closing && !storageBlocked && Items.Any(t => !t.IsRemoving && t.State is TransferState.Paused or TransferState.Failed or TransferState.Quota);
     public int TotalCount => Items.Count;
     public int ActiveCount => Items.Count(t => t.IsActive || t.State == TransferState.Queued);
     public int PausedCount => Items.Count(t => t.State == TransferState.Paused);
     public int CompletedCount => Items.Count(t => t.State == TransferState.Completed);
     public int AttentionCount => Items.Count(t => t.State is TransferState.Failed or TransferState.Quota);
+    public bool HasTotalItems => TotalCount > 0;
+    public bool HasActiveItems => ActiveCount > 0;
+    public bool HasPausedItems => PausedCount > 0;
+    public bool HasCompletedItems => CompletedCount > 0;
+    public bool HasAttentionItems => AttentionCount > 0;
     public string TotalSpeed => Format.Bytes((long)Items.Sum(t => t.Speed)) + "/s";
     public string RemainingSize => Format.Bytes(Items.Where(t => t.State != TransferState.Completed).Sum(t => Math.Max(0, t.Remote.Size - t.Completed)));
     public string CompletedSize => Format.Bytes(Items.Where(t => t.State == TransferState.Completed).Sum(t => t.Remote.Size));
@@ -276,6 +291,30 @@ public sealed class MainViewModel : Observable
             : "恢复时间未知"
         : quotaEstimate is null ? "添加文件后可查询" : "更新于 " + quotaEstimate.CheckedAt.ToLocalTime().ToString("HH:mm:ss");
     public string QuotaTooltip => "配额和恢复时间为预估。更换网络后可刷新。\n接收流量仅统计本软件，包含预览和重试。";
+    public bool IsQuotaQuerying => queryingQuota;
+    public System.Windows.Media.Brush QuotaIndicatorBrush => ThemeManager.GetBrush(
+        quotaWait.IsBlocked || quotaEstimate?.State is QuotaState.Insufficient or QuotaState.Low ? "Warning" :
+        quotaEstimate?.State == QuotaState.Sufficient ? "Success" :
+        queryingQuota ? "Accent" : "Muted");
+    public double QuotaBarValue
+    {
+        get
+        {
+            if (quotaWait.IsBlocked)
+            {
+                if (quotaWait.ExpectedRetryAt is not null && quotaBlockInitialSeconds > 0)
+                    return Math.Clamp((1.0 - quotaWait.Remaining.TotalSeconds / quotaBlockInitialSeconds) * 100.0, 8.0, 98.0);
+                return 24.0;
+            }
+            return quotaEstimate?.State switch
+            {
+                QuotaState.Sufficient => 100.0,
+                QuotaState.Low => 38.0,
+                QuotaState.Insufficient => 14.0,
+                _ => queryingQuota ? 50.0 : 0.0
+            };
+        }
+    }
     public double OverallProgress
     {
         get
@@ -368,6 +407,7 @@ public sealed class MainViewModel : Observable
             Inform("原队列无法读取，已保留以便恢复。数据目录：" + store.Root + "。原因：" + e.Message, ToastSeverity.Error, sticky: true);
         }
         bandwidth.BytesPerSecond = settings.SpeedLimitKB * 1024L;
+        FluentMotion.UserEnabled = settings.EnableAnimations;
         ThemeManager.Apply(settings.Theme);
         if (importStudio is not null)
         {
@@ -382,7 +422,7 @@ public sealed class MainViewModel : Observable
     private void CountBytes(int bytes) => Interlocked.Add(ref sessionBytes, bytes);
     private void QuotaChanged()
     {
-        foreach (var property in new[] { nameof(SessionTraffic), nameof(QuotaTitle), nameof(QuotaDescription), nameof(QuotaTooltip) }) Notify(property);
+        foreach (var property in new[] { nameof(SessionTraffic), nameof(QuotaTitle), nameof(QuotaDescription), nameof(QuotaTooltip), nameof(IsQuotaQuerying), nameof(QuotaIndicatorBrush), nameof(QuotaBarValue) }) Notify(property);
         foreach (var item in Items.Where(t => t.State == TransferState.Quota))
             item.ActivityDetail = QuotaDescription + "";
         importStudio?.NotifyState();
@@ -390,6 +430,7 @@ public sealed class MainViewModel : Observable
     }
     public void ReportQuota(MegaException error, RemoteFile? file = null)
     {
+        quotaBlockInitialSeconds = Math.Max(1.0, error.RetryAfterSeconds ?? 300);
         quotaWait.Block(error.RetryAfterSeconds); quotaFile = file ?? quotaFile; QuotaChanged();
     }
     public async Task<VideoPreviewResult> PreviewVideoAsync(RemoteFile file, IProgress<VideoPreviewProgress>? progress, CancellationToken ct)
@@ -491,7 +532,10 @@ public sealed class MainViewModel : Observable
         }
         Update();
         if (count == 0) Inform("文件已在下载列表中。");
-        else Inform($"已添加 {count} 个任务。", ToastSeverity.Success);
+        else if (ActiveWorkspace != WorkspaceMode.Queue)
+            InformWithAction($"已添加 {count} 个任务到下载队列。", ToastSeverity.Success, "查看队列", () => ActiveWorkspace = WorkspaceMode.Queue);
+        else
+            Inform($"已添加 {count} 个任务。", ToastSeverity.Success);
         await PersistAsync(); Pump(); StartQuotaCheck(false);
     }
 
@@ -507,9 +551,23 @@ public sealed class MainViewModel : Observable
 
     public async Task ApplySettingsAsync(AppSettings updated, bool notifyToast = true)
     {
-        var directoryChanged = !string.Equals(settings.DownloadDirectory, updated.DownloadDirectory, StringComparison.OrdinalIgnoreCase);
-        await store.SaveSettingsAsync(updated); settings = updated;
-        ThemeManager.Apply(settings.Theme); Notify(nameof(Settings));
+        var previous = settings;
+        var directoryChanged = !string.Equals(previous.DownloadDirectory, updated.DownloadDirectory, StringComparison.OrdinalIgnoreCase);
+        settings = updated;
+        FluentMotion.UserEnabled = settings.EnableAnimations;
+        ThemeManager.Apply(settings.Theme);
+        try
+        {
+            await store.SaveSettingsAsync(updated);
+        }
+        catch
+        {
+            settings = previous;
+            FluentMotion.UserEnabled = previous.EnableAnimations;
+            ThemeManager.Apply(previous.Theme);
+            throw;
+        }
+        Notify(nameof(Settings));
         NotifyQuickSettingProperties();
         if (importStudio is not null)
         {
@@ -603,16 +661,61 @@ public sealed class MainViewModel : Observable
         Inform(valid.Length == 1 ? $"已置顶：{valid[0].Name}" : $"已将 {valid.Length} 个任务移至队首。");
     }
 
-    public async Task MoveTransferAsync(TransferItem source, TransferItem target)
+    public async Task MoveTransferAsync(TransferItem source, TransferItem target, bool insertAfter = false)
     {
         if (ReferenceEquals(source, target)) return;
         var from = Items.IndexOf(source);
-        var to = Items.IndexOf(target);
-        if (from < 0 || to < 0 || from == to) return;
-        Items.Move(from, to);
+        var targetIdx = Items.IndexOf(target);
+        if (from < 0 || targetIdx < 0) return;
+        var desired = insertAfter ? targetIdx + 1 : targetIdx;
+        if (from < desired) desired--;
+        desired = Math.Clamp(desired, 0, Items.Count - 1);
+        if (from == desired) return;
+        Items.Move(from, desired);
         ReindexSortOrder();
         TasksView.Refresh(); Update();
         await PersistAsync(); Pump();
+    }
+
+    public void LocateItemFile(TransferItem item)
+    {
+        if (LocateFileHandler is not null) { LocateFileHandler(item); return; }
+        Safe(() =>
+        {
+            if (File.Exists(item.Destination)) Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{item.Destination}\"") { UseShellExecute = true });
+            else OpenDirectory(Path.GetDirectoryName(item.Destination) ?? settings.DownloadDirectory);
+        });
+    }
+
+    public void ExecuteDoubleClick(TransferItem item)
+    {
+        if (item.IsRemoving) return;
+        if (item.State == TransferState.Completed) LocateItemFile(item);
+        else Act(item);
+    }
+
+    public void TogglePauseResumeSelection()
+    {
+        var targets = selectedTransfers.Count > 0 ? selectedTransfers.Where(t => !t.IsRemoving).ToArray()
+            : SelectedTransfer is { IsRemoving: false } single ? [single] : [];
+        if (targets.Length == 0) return;
+        var activeTargets = targets.Where(t => t.IsActive || t.State is TransferState.Queued or TransferState.Quota).ToArray();
+        if (activeTargets.Length > 0)
+        {
+            foreach (var item in activeTargets) Pause(item);
+            Update();
+        }
+        else
+        {
+            foreach (var item in targets.Where(t => t.State is TransferState.Paused or TransferState.Failed or TransferState.Quota))
+            {
+                item.Error = "";
+                item.State = TransferState.Queued;
+            }
+            Update();
+            if (quotaWait.IsBlocked) StartQuotaCheck(true);
+            Pump();
+        }
     }
 
     private void ReindexSortOrder()
@@ -684,7 +787,7 @@ public sealed class MainViewModel : Observable
         if (item.IsRemoving) return;
         if (item.State == TransferState.Completed)
         {
-            Safe(() => { if (File.Exists(item.Destination)) Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{item.Destination}\"") { UseShellExecute = true }); else OpenDirectory(Path.GetDirectoryName(item.Destination)!); });
+            LocateItemFile(item);
         }
         else if (item.IsActive || item.State is TransferState.Queued or TransferState.Quota) Pause(item);
         else { item.Error = ""; item.State = TransferState.Queued; if (quotaWait.IsBlocked) StartQuotaCheck(true); Pump(); }
@@ -745,6 +848,8 @@ public sealed class MainViewModel : Observable
             await Task.Run(() => new DownloadEngine(http, bandwidth, CountBytes).DownloadAsync(resolved, item.Destination, item.Id, settings.Connections, progress, ct,
                 token => api.ResolveAsync(item.Remote, token)), ct);
             item.Completed = item.Remote.Size; item.Verification = 100; item.State = TransferState.Completed;
+            if (!closing)
+                _ = dispatcher.BeginInvoke(() => InformWithAction($"下载完成：{item.Name}", ToastSeverity.Success, "打开位置", () => OpenItemFolder.Execute(item)));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { item.State = TransferState.Paused; }
         catch (Exception) when (ct.IsCancellationRequested) { item.State = TransferState.Paused; }
@@ -902,7 +1007,7 @@ public sealed class MainViewModel : Observable
 
     public async Task ShutdownAsync()
     {
-        closing = true; timer.Stop(); ThemeManager.Changed -= RefreshTheme; NetworkChange.NetworkAddressChanged -= NetworkChanged; lifetime.Cancel();
+        closing = true; timer.Stop(); toastTimer.Stop(); ThemeManager.Changed -= RefreshTheme; NetworkChange.NetworkAddressChanged -= NetworkChanged; lifetime.Cancel();
         Updater.Dispose();
         importStudio?.Dispose();
         foreach (var item in Items.Where(t => t.IsActive || t.State == TransferState.Queued).ToArray()) Pause(item);
@@ -927,21 +1032,53 @@ public sealed class MainViewModel : Observable
     }
 
     public void Inform(string message, ToastSeverity severity = ToastSeverity.Info, bool sticky = false)
+        => _ = CreateToast(message, severity, sticky, null, null);
+
+    public ToastMessage InformWithAction(string message, ToastSeverity severity, string actionLabel, Action onAction, bool sticky = false)
+        => CreateToast(message, severity, sticky, actionLabel, onAction);
+
+    private ToastMessage CreateToast(string message, ToastSeverity severity, bool sticky, string? actionLabel, Action? onAction)
     {
         Notice = message; NoticeVisible = true;
-        var toast = new ToastMessage(message, severity, sticky);
+        var toast = new ToastMessage(message, severity, sticky, actionLabel, onAction, DismissToastCore);
         while (Toasts.Count >= 4) Toasts.RemoveAt(0);
         Toasts.Add(toast);
-        if (!sticky) _ = AutoDismissToastAsync(toast);
+        if (!sticky && !closing && !WindowTheme.PreviewRenderMode && !toastTimer.IsEnabled)
+            toastTimer.Start();
+        return toast;
     }
-    private async Task AutoDismissToastAsync(ToastMessage toast)
+
+    internal void TickToasts(double elapsedMs)
     {
-        try
+        for (var i = Toasts.Count - 1; i >= 0; i--)
         {
-            await Task.Delay(TimeSpan.FromSeconds(3.5), lifetime.Token);
-            if (!closing) Toasts.Remove(toast);
+            var toast = Toasts[i];
+            if (toast.Advance(elapsedMs))
+                DismissToastCore(toast);
         }
-        catch (OperationCanceledException) { }
+        if (!Toasts.Any(t => !t.Sticky && !t.IsClosing))
+            toastTimer.Stop();
+    }
+
+    private void DismissToastCore(ToastMessage toast)
+    {
+        if (!Toasts.Contains(toast)) return;
+        if (!FluentMotion.ShouldAnimate || closing)
+        {
+            Toasts.Remove(toast);
+            if (!Toasts.Any(t => !t.Sticky)) toastTimer.Stop();
+            return;
+        }
+        if (toast.IsClosing) return;
+        toast.IsClosing = true;
+        var closeDelay = new DispatcherTimer { Interval = FluentMotion.FastDuration };
+        closeDelay.Tick += (_, _) =>
+        {
+            closeDelay.Stop();
+            Toasts.Remove(toast);
+            if (!Toasts.Any(t => !t.Sticky)) toastTimer.Stop();
+        };
+        closeDelay.Start();
     }
     internal async Task SaveWindowGeometryAsync(double width, double height, bool maximized, double? left, double? top)
     {
@@ -961,13 +1098,23 @@ public sealed class MainViewModel : Observable
     {
         foreach (var p in new[] { nameof(TotalSpeed), nameof(RemainingSize), nameof(CompletedSize), nameof(OverallProgress), nameof(OverallProgressText), nameof(OverallEta), nameof(TaskbarProgressState), nameof(TaskbarProgressValue) }) Notify(p);
     }
-    private void RefreshTheme() { foreach (var item in Items) item.Refresh(); }
+    private void RefreshTheme() { foreach (var item in Items) item.Refresh(); Notify(nameof(QuotaIndicatorBrush)); }
     private void Update()
     {
         RebuildQueueEntries();
-        foreach (var p in new[] { nameof(TotalCount), nameof(ActiveCount), nameof(PausedCount), nameof(CompletedCount), nameof(AttentionCount), nameof(IsEmpty), nameof(ConnectionSummary), nameof(LimitSummary), nameof(SelectedCount), nameof(HasMultiSelection), nameof(SelectedSummary) }) Notify(p);
+        foreach (var p in new[] { nameof(TotalCount), nameof(ActiveCount), nameof(PausedCount), nameof(CompletedCount), nameof(AttentionCount), nameof(HasTotalItems), nameof(HasActiveItems), nameof(HasPausedItems), nameof(HasCompletedItems), nameof(HasAttentionItems), nameof(CanPauseAll), nameof(CanResumeAll), nameof(IsEmpty), nameof(ConnectionSummary), nameof(LimitSummary), nameof(SelectedCount), nameof(HasMultiSelection), nameof(SelectedSummary), nameof(QuotaIndicatorBrush), nameof(QuotaBarValue) }) Notify(p);
         NotifyQuickSettingProperties();
         EmptyChanged(); UpdateStatistics(); CommandManager.InvalidateRequerySuggested();
     }
-    private void EmptyChanged() { Notify(nameof(IsEmpty)); Notify(nameof(EmptyTitle)); Notify(nameof(EmptyDescription)); Notify(nameof(EmptyHint)); }
+    private void ExecuteEmptyRecovery()
+    {
+        if (!string.IsNullOrWhiteSpace(Search)) { Search = ""; return; }
+        if (Items.Count > 0 && Filter != "全部任务") { Filter = "全部任务"; return; }
+        OpenImportWorkspace.Execute(null);
+    }
+    private void EmptyChanged()
+    {
+        foreach (var p in new[] { nameof(IsEmpty), nameof(IsSearchEmpty), nameof(IsFilteredCategoryEmpty), nameof(EmptyGlyph), nameof(EmptyTitle), nameof(EmptyDescription), nameof(EmptyHint), nameof(EmptyActionLabel) })
+            Notify(p);
+    }
 }

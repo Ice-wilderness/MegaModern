@@ -21,7 +21,9 @@ public partial class MainWindow : Window
     private bool applyingAppearance;
     private Point dragStartPoint;
     private TransferItem? dragSourceItem;
+    private bool externalDropActive;
     private readonly DispatcherTimer geometryTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    private readonly DispatcherTimer externalDragLeaveTimer = new() { Interval = TimeSpan.FromMilliseconds(55) };
     private ITrayIconService? tray;
     private readonly Func<Action, Action, ITrayIconService> trayFactory;
     private readonly Action shutdownApplication;
@@ -34,7 +36,8 @@ public partial class MainWindow : Window
         InitializeComponent(); DataContext = ViewModel; WindowTheme.Apply(this, allowMica: true);
         Preferences = new PreferencesViewModel(ViewModel, ResetWindowLayout);
         PreferencesHost.DataContext = Preferences;
-        Closed += (_, _) => { geometryTimer.Stop(); tray?.Dispose(); tray = null; };
+        Closed += (_, _) => { geometryTimer.Stop(); externalDragLeaveTimer.Stop(); tray?.Dispose(); tray = null; };
+        externalDragLeaveTimer.Tick += (_, _) => { externalDragLeaveTimer.Stop(); SetExternalDropOverlay(false); };
         geometryTimer.Tick += async (_, _) => { geometryTimer.Stop(); await PersistGeometryAsync(); };
         LocationChanged += (_, _) => ScheduleGeometrySave();
         SizeChanged += (_, _) => { ScheduleGeometrySave(); UpdateInspectorLayout(); };
@@ -45,6 +48,8 @@ public partial class MainWindow : Window
         ViewModel.Updater.ApplyHandler ??= ApplyUpdateAndExitAsync;
         ViewModel.ImportStudio.OpenLightboxRequested += (row, index) => Lightbox.Open(row, index);
         SyncQueueDensityTemplate();
+        SyncTopBanners();
+        SyncQueueOverlays();
         CommandBindings.Add(new(ApplicationCommands.New, (_, _) => OpenAdd()));
         CommandBindings.Add(new(ApplicationCommands.Find, (_, _) =>
         {
@@ -53,6 +58,11 @@ public partial class MainWindow : Window
         }));
     }
     private void AddClick(object sender, RoutedEventArgs e) => OpenAdd();
+    private void EmptyActionClick(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel.IsSearchEmpty || ViewModel.IsFilteredCategoryEmpty) ViewModel.EmptyActionCommand.Execute(null);
+        else OpenAdd();
+    }
     internal void OpenAdd(string? text = null)
     {
         ViewModel.ImportStudio.SyncDefaultDirectory(ViewModel.Settings.DownloadDirectory);
@@ -83,11 +93,83 @@ public partial class MainWindow : Window
             e.Handled = true;
             return;
         }
-        if (e.Key == Key.A && Keyboard.Modifiers == ModifierKeys.Control && ViewModel.IsQueueWorkspace && Keyboard.FocusedElement is not TextBox)
-        {
-            TransferList.SelectedItems.Clear();
-            foreach (var item in ViewModel.QueueEntries.OfType<TransferItem>()) TransferList.SelectedItems.Add(item);
+        if (Lightbox.IsOpen) return;
+        if (HandleQueueKey(e.Key, Keyboard.Modifiers))
             e.Handled = true;
+    }
+
+    internal bool HandleQueueKey(Key key, ModifierKeys modifiers, Func<string?>? clipboardTextProvider = null)
+    {
+        if (!ViewModel.IsQueueWorkspace) return false;
+        if (Keyboard.FocusedElement is System.Windows.Controls.Primitives.TextBoxBase) return false;
+
+        if (modifiers == ModifierKeys.Control)
+        {
+            if (key == Key.A)
+            {
+                TransferList.SelectedItems.Clear();
+                foreach (var item in ViewModel.QueueEntries.OfType<TransferItem>()) TransferList.SelectedItems.Add(item);
+                return true;
+            }
+            if (key == Key.V)
+            {
+                string? clipText = null;
+                try { clipText = clipboardTextProvider is not null ? clipboardTextProvider() : (Clipboard.ContainsText() ? Clipboard.GetText() : null); }
+                catch { }
+                if (!string.IsNullOrWhiteSpace(clipText) && MegaLink.ExtractCandidates(clipText).Any(c => { try { _ = MegaLink.Parse(c); return true; } catch { return false; } }))
+                {
+                    OpenAdd(clipText);
+                    return true;
+                }
+                return false;
+            }
+            return false;
+        }
+
+        if (modifiers != ModifierKeys.None) return false;
+
+        if (key == Key.Escape)
+        {
+            if (SpeedLimitPopup.IsOpen || ConcurrencyPopup.IsOpen)
+            {
+                SpeedLimitPopup.IsOpen = false;
+                ConcurrencyPopup.IsOpen = false;
+                return true;
+            }
+            if (TransferList.SelectedItems.Count >= 2 || ViewModel.HasMultiSelection)
+            {
+                TransferList.UnselectAll();
+                ViewModel.UpdateSelection([]);
+                return true;
+            }
+            if (ViewModel.InspectorOpen)
+            {
+                ViewModel.InspectorOpen = false;
+                return true;
+            }
+            return false;
+        }
+
+        if (Keyboard.FocusedElement is System.Windows.Controls.Primitives.ButtonBase btn && FindAncestor<ListBox>(btn) != TransferList)
+            return false;
+
+        switch (key)
+        {
+            case Key.Space:
+                if (ViewModel.SelectedCount == 0 && ViewModel.SelectedTransfer is null) return false;
+                ViewModel.TogglePauseResumeSelection();
+                return true;
+            case Key.Delete:
+                if (ViewModel.HasMultiSelection) { ViewModel.RemoveSelected.Execute(null); return true; }
+                if (ViewModel.SelectedTransfer is { } toRemove) { ViewModel.RemoveItem.Execute(toRemove); return true; }
+                return false;
+            case Key.Enter:
+                if (ViewModel.SelectedTransfer is not { } primary) return false;
+                if (primary.State == TransferState.Completed) ViewModel.LocateItemFile(primary);
+                else ViewModel.OpenInspectorFor(primary);
+                return true;
+            default:
+                return false;
         }
     }
     internal void ResetWindowLayout()
@@ -132,17 +214,15 @@ public partial class MainWindow : Window
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(MainViewModel.IsCompactView) or nameof(MainViewModel.Settings)) SyncQueueDensityTemplate();
-        if (e.PropertyName == nameof(MainViewModel.InspectorOpen)) UpdateInspectorLayout();
-        if (e.PropertyName == nameof(MainViewModel.ActiveWorkspace) && ViewModel.IsQueueWorkspace)
+        if (e.PropertyName == nameof(MainViewModel.InspectorOpen)) SyncInspectorVisibility();
+        if (e.PropertyName == nameof(MainViewModel.HasMultiSelection)) FluentMotion.AnimateVisibility(BatchActionBar, ViewModel.HasMultiSelection, offsetY: 18);
+        if (e.PropertyName is nameof(MainViewModel.HasClipboardBanner) or nameof(MainViewModel.ShowUpdateBanner)) SyncTopBanners();
+        if (e.PropertyName == nameof(MainViewModel.Filter) && ViewModel.IsQueueWorkspace) SyncSidebarFilterRadio();
+        if (e.PropertyName == nameof(MainViewModel.ActiveWorkspace))
         {
-            switch (ViewModel.Filter)
-            {
-                case "进行中": NavActive.IsChecked = true; break;
-                case "已暂停": NavPaused.IsChecked = true; break;
-                case "已完成": NavCompleted.IsChecked = true; break;
-                case "需要处理": NavAttention.IsChecked = true; break;
-                default: NavAll.IsChecked = true; break;
-            }
+            PlayActiveWorkspaceEntrance();
+            UpdateInspectorLayout();
+            if (ViewModel.IsQueueWorkspace) SyncSidebarFilterRadio();
         }
     }
     private void SyncQueueDensityTemplate()
@@ -152,6 +232,23 @@ public partial class MainWindow : Window
             selector.IsCompact = ViewModel.IsCompactView;
             TransferList.ItemTemplateSelector = null;
             TransferList.ItemTemplateSelector = selector;
+        }
+    }
+    private void SyncQueueOverlays()
+    {
+        FluentMotion.AnimateVisibility(BatchActionBar, ViewModel.HasMultiSelection, offsetY: 18);
+        SyncInspectorVisibility();
+    }
+    private void SyncInspectorVisibility()
+    {
+        if (ViewModel.InspectorOpen)
+        {
+            UpdateInspectorLayout();
+            FluentMotion.AnimateVisibility(InspectorDrawer, visible: true, offsetX: 28, offsetY: 0);
+        }
+        else
+        {
+            FluentMotion.AnimateVisibility(InspectorDrawer, visible: false, offsetX: 28, offsetY: 0, onCollapsed: UpdateInspectorLayout);
         }
     }
     private void UpdateInspectorLayout()
@@ -164,6 +261,7 @@ public partial class MainWindow : Window
             InspectorDrawer.HorizontalAlignment = HorizontalAlignment.Right;
             InspectorColumn.Width = new GridLength(0);
             InspectorDrawer.Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 22, ShadowDepth = 4, Opacity = 0.35, Color = Colors.Black };
+            if (ToastHost is not null) ToastHost.Margin = new Thickness(0, 0, 24, 48);
         }
         else
         {
@@ -171,12 +269,21 @@ public partial class MainWindow : Window
             InspectorDrawer.HorizontalAlignment = HorizontalAlignment.Stretch;
             InspectorColumn.Width = GridLength.Auto;
             InspectorDrawer.Effect = null;
+            if (ToastHost is not null) ToastHost.Margin = new Thickness(0, 0, ViewModel.InspectorOpen && ViewModel.IsQueueWorkspace ? 352 : 24, 48);
         }
     }
     private void SpeedLimitCapsuleClick(object sender, RoutedEventArgs e)
     {
         CustomSpeedBox.Text = ViewModel.Settings.SpeedLimitKB.ToString();
         SpeedLimitPopup.IsOpen = !SpeedLimitPopup.IsOpen;
+    }
+    private void ToastBorderMouseEnter(object sender, MouseEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: ToastMessage toast }) toast.IsHovered = true;
+    }
+    private void ToastBorderMouseLeave(object sender, MouseEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: ToastMessage toast }) toast.IsHovered = false;
     }
     private void ConcurrencyCapsuleClick(object sender, RoutedEventArgs e) => ConcurrencyPopup.IsOpen = !ConcurrencyPopup.IsOpen;
     private void ClosePopupsClick(object sender, RoutedEventArgs e) { SpeedLimitPopup.IsOpen = false; ConcurrencyPopup.IsOpen = false; }
@@ -196,6 +303,15 @@ public partial class MainWindow : Window
     private void TransferListSelectionChanged(object sender, SelectionChangedEventArgs e)
         => ViewModel.UpdateSelection(TransferList.SelectedItems.Cast<object>());
     private void ClearSelectionClick(object sender, RoutedEventArgs e) => TransferList.UnselectAll();
+    private void TransferListMouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject src && FindAncestor<System.Windows.Controls.Primitives.ButtonBase>(src) is not null) return;
+        if (FindAncestorDataContext<TransferItem>(e.OriginalSource as DependencyObject) is { } item)
+        {
+            ViewModel.ExecuteDoubleClick(item);
+            e.Handled = true;
+        }
+    }
     private void TransferListPreviewMouseDown(object sender, MouseButtonEventArgs e)
     {
         dragStartPoint = e.GetPosition(TransferList);
@@ -204,30 +320,75 @@ public partial class MainWindow : Window
     private void TransferListPreviewMouseMove(object sender, MouseEventArgs e)
     {
         if (e.LeftButton != MouseButtonState.Pressed || dragSourceItem is null) return;
-        if (e.OriginalSource is DependencyObject src && FindAncestor<Button>(src) is not null) return;
+        if (e.OriginalSource is DependencyObject src && FindAncestor<System.Windows.Controls.Primitives.ButtonBase>(src) is not null) return;
         var pos = e.GetPosition(TransferList);
         if (Math.Abs(pos.X - dragStartPoint.X) < SystemParameters.MinimumHorizontalDragDistance &&
             Math.Abs(pos.Y - dragStartPoint.Y) < SystemParameters.MinimumVerticalDragDistance) return;
         var item = dragSourceItem;
         dragSourceItem = null;
-        DragDrop.DoDragDrop(TransferList, new DataObject("MegaModern.TransferItem", item), DragDropEffects.Move);
+        item.IsDragging = true;
+        try
+        {
+            DragDrop.DoDragDrop(TransferList, new DataObject("MegaModern.TransferItem", item), DragDropEffects.Move);
+        }
+        finally
+        {
+            item.IsDragging = false;
+            ClearDragInsertIndicator();
+        }
+    }
+    internal bool UpdateDragInsertIndicator(TransferItem target, bool insertAfter)
+    {
+        if (TransferList.ItemContainerGenerator.ContainerFromItem(target) is not ListBoxItem container || container.ActualHeight <= 0)
+        {
+            ClearDragInsertIndicator();
+            return false;
+        }
+        var targetY = container.TranslatePoint(new Point(0, insertAfter ? container.ActualHeight - 1 : -4), TransferList).Y;
+        DragInsertTranslate.Y = Math.Clamp(targetY, 0, Math.Max(0, TransferList.ActualHeight - 8));
+        DragInsertIndicator.Visibility = Visibility.Visible;
+        return true;
+    }
+    internal void ClearDragInsertIndicator() => DragInsertIndicator.Visibility = Visibility.Collapsed;
+    private (TransferItem? Target, bool InsertAfter) ResolveReorderDropTarget(DragEventArgs e)
+    {
+        if (FindAncestor<ListBoxItem>(e.OriginalSource as DependencyObject) is { DataContext: TransferItem target } container && container.ActualHeight > 0)
+        {
+            var localY = e.GetPosition(container).Y;
+            return (target, localY > container.ActualHeight * 0.5);
+        }
+        if (ViewModel.QueueEntries.OfType<TransferItem>().LastOrDefault() is { } tail)
+            return (tail, true);
+        return (null, false);
     }
     private void TransferListDragOver(object sender, DragEventArgs e)
     {
         if (e.Data.GetDataPresent("MegaModern.TransferItem"))
         {
             e.Effects = DragDropEffects.Move;
+            if (e.Data.GetData("MegaModern.TransferItem") is TransferItem source)
+            {
+                var (target, insertAfter) = ResolveReorderDropTarget(e);
+                if (target is not null && !ReferenceEquals(source, target)) UpdateDragInsertIndicator(target, insertAfter);
+                else ClearDragInsertIndicator();
+            }
             e.Handled = true;
         }
+    }
+    private void TransferListDragLeave(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetDataPresent("MegaModern.TransferItem")) ClearDragInsertIndicator();
     }
     private async void TransferListDrop(object sender, DragEventArgs e)
     {
         if (!e.Data.GetDataPresent("MegaModern.TransferItem")) return;
         e.Handled = true;
-        if (e.Data.GetData("MegaModern.TransferItem") is TransferItem source &&
-            FindAncestorDataContext<TransferItem>(e.OriginalSource as DependencyObject) is { } target)
+        var (target, insertAfter) = ResolveReorderDropTarget(e);
+        ClearDragInsertIndicator();
+        if (e.Data.GetData("MegaModern.TransferItem") is TransferItem source && target is not null)
         {
-            await ViewModel.MoveTransferAsync(source, target);
+            source.IsDragging = false;
+            await ViewModel.MoveTransferAsync(source, target, insertAfter);
         }
     }
     private static T? FindAncestor<T>(DependencyObject? current) where T : DependencyObject
@@ -283,13 +444,67 @@ public partial class MainWindow : Window
         canClose = true; Close(); shutdownApplication();
     }
     internal async Task ClosePreviewAsync() { canClose = true; await ViewModel.ShutdownAsync(); Close(); }
+    private void SyncSidebarFilterRadio()
+    {
+        switch (ViewModel.Filter)
+        {
+            case "进行中": NavActive.IsChecked = true; break;
+            case "已暂停": NavPaused.IsChecked = true; break;
+            case "已完成": NavCompleted.IsChecked = true; break;
+            case "需要处理": NavAttention.IsChecked = true; break;
+            default: NavAll.IsChecked = true; break;
+        }
+    }
+    private void SyncTopBanners()
+    {
+        FluentMotion.AnimateVisibility(ClipboardBanner, ViewModel.HasClipboardBanner, offsetY: -8);
+        FluentMotion.AnimateVisibility(UpdateBanner, ViewModel.ShowUpdateBanner, offsetY: -8);
+    }
+    private void PlayActiveWorkspaceEntrance()
+    {
+        UIElement target = ViewModel.ActiveWorkspace switch
+        {
+            WorkspaceMode.Import => ImportStudioHost,
+            WorkspaceMode.Preferences => PreferencesHost,
+            _ => WorkspaceGrid
+        };
+        FluentMotion.PlayEntrance(target, fromOffsetY: 10);
+    }
+    internal bool IsExternalDropOverlayVisible => externalDropActive && ExternalDropOverlay.Visibility == Visibility.Visible;
+    internal static bool IsExternalImportData(IDataObject? data)
+        => data is not null && !data.GetDataPresent("MegaModern.TransferItem") &&
+           (data.GetDataPresent(DataFormats.UnicodeText) || data.GetDataPresent(DataFormats.Text) || data.GetDataPresent(DataFormats.FileDrop));
+    internal void HandleExternalDragOver(IDataObject? data)
+    {
+        if (!IsExternalImportData(data)) return;
+        externalDragLeaveTimer.Stop();
+        SetExternalDropOverlay(true);
+    }
+    internal void HandleExternalDragLeave(bool immediate = false)
+    {
+        externalDragLeaveTimer.Stop();
+        if (immediate || !FluentMotion.ShouldAnimate) SetExternalDropOverlay(false);
+        else externalDragLeaveTimer.Start();
+    }
+    private void SetExternalDropOverlay(bool visible)
+    {
+        if (externalDropActive == visible && (visible ? ExternalDropOverlay.Visibility == Visibility.Visible : ExternalDropOverlay.Visibility == Visibility.Collapsed)) return;
+        externalDropActive = visible;
+        FluentMotion.AnimateVisibility(ExternalDropOverlay, visible, offsetY: 0, collapsedScale: 0.985);
+    }
+    private void OnWindowPreviewDragOver(object sender, DragEventArgs e) => HandleExternalDragOver(e.Data);
+    private void OnWindowPreviewDragLeave(object sender, DragEventArgs e) => HandleExternalDragLeave();
+    private void OnWindowPreviewDrop(object sender, DragEventArgs e) { externalDragLeaveTimer.Stop(); SetExternalDropOverlay(false); }
     private void OnDragOver(object sender, DragEventArgs e)
     {
         if (e.Data.GetDataPresent("MegaModern.TransferItem")) return;
-        e.Effects = e.Data.GetDataPresent(DataFormats.UnicodeText) || e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None; e.Handled = true;
+        var supported = IsExternalImportData(e.Data);
+        e.Effects = supported ? DragDropEffects.Copy : DragDropEffects.None; e.Handled = true;
     }
     private void OnDrop(object sender, DragEventArgs e)
     {
+        externalDragLeaveTimer.Stop();
+        SetExternalDropOverlay(false);
         if (e.Data.GetDataPresent("MegaModern.TransferItem")) return;
         try
         {

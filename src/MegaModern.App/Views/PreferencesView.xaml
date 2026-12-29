@@ -59,19 +59,38 @@
           <Grid>
             <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
             <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
-              <TextBlock Text="队列列表密度与分组" FontSize="13" FontWeight="Medium" />
-              <TextBlock Text="可在舒适卡片与高密度紧凑单行间切换，支持按文件夹/批次折叠分组。" FontSize="11" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0" />
+              <TextBlock Text="界面过渡与微动效" FontSize="13" FontWeight="Medium" />
+              <TextBlock Text="启用工作区切换、抽屉滑入、进度平滑插值与按钮微交互动画，自动遵循系统无障碍减动画设置。" FontSize="11" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0" />
             </StackPanel>
-            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-              <CheckBox Content="按批次分组" IsChecked="{Binding GroupByBatch, Mode=TwoWay}" Margin="0,0,12,0" FontSize="11" VerticalAlignment="Center" />
-              <Border Background="{DynamicResource Sidebar}" BorderBrush="{DynamicResource Hairline}" BorderThickness="1" CornerRadius="7" Padding="3">
+            <CheckBox x:Name="EnableAnimationsSwitch" Grid.Column="1" Style="{StaticResource FluentToggleSwitch}" IsChecked="{Binding EnableAnimations, Mode=TwoWay}" VerticalAlignment="Center" AutomationProperties.Name="界面过渡与微动效" />
+          </Grid>
+        </Border>
+
+        <Border Style="{StaticResource SettingsCard}">
+          <StackPanel>
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+              <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                <TextBlock Text="队列列表视图密度" FontSize="13" FontWeight="Medium" />
+                <TextBlock Text="可在信息完整的舒适卡片与高密度紧凑单行视图间随时切换。" FontSize="11" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0" />
+              </StackPanel>
+              <Border Grid.Column="1" Background="{DynamicResource Sidebar}" BorderBrush="{DynamicResource Hairline}" BorderThickness="1" CornerRadius="7" Padding="3" VerticalAlignment="Center">
                 <StackPanel Orientation="Horizontal">
                   <RadioButton Content="舒适" GroupName="PrefDensity" Style="{StaticResource SegmentedButton}" Padding="10,5" FontSize="11" IsChecked="{Binding IsDensityComfortable, Mode=TwoWay}" />
                   <RadioButton Content="紧凑" GroupName="PrefDensity" Style="{StaticResource SegmentedButton}" Padding="10,5" FontSize="11" IsChecked="{Binding IsDensityCompact, Mode=TwoWay}" />
                 </StackPanel>
               </Border>
-            </StackPanel>
-          </Grid>
+            </Grid>
+            <Border Height="1" Background="{DynamicResource Hairline}" Margin="0,12" />
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+              <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                <TextBlock Text="按分享批次与文件夹自动分组" FontSize="13" FontWeight="Medium" />
+                <TextBlock Text="将同一文件夹或同批多文件导入任务聚合为可展开/折叠的批次组卡片。" FontSize="11" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0" />
+              </StackPanel>
+              <CheckBox x:Name="GroupByBatchSwitch" Grid.Column="1" Style="{StaticResource FluentToggleSwitch}" IsChecked="{Binding GroupByBatch, Mode=TwoWay}" VerticalAlignment="Center" AutomationProperties.Name="按分享批次自动分组" />
+            </Grid>
+          </StackPanel>
         </Border>
 
         <Border Style="{StaticResource SettingsCard}">
@@ -211,8 +230,23 @@
 
         <Border Style="{StaticResource SettingsCard}">
           <StackPanel>
-            <CheckBox Content="窗口获焦时轻柔感知剪贴板中的 MEGA 链接（仅提示胶囊，不自动解析）" IsChecked="{Binding ClipboardWatchEnabled, Mode=TwoWay}" FontSize="12" Margin="0,2,0,8" />
-            <CheckBox Content="移除任务时默认勾选“同时将本地文件移至回收站”" IsChecked="{Binding DeleteLocalFilesOnRemove, Mode=TwoWay}" FontSize="12" Margin="0,2,0,2" />
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+              <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                <TextBlock Text="剪贴板 MEGA 链接感知" FontSize="13" FontWeight="Medium" />
+                <TextBlock Text="主窗口获焦时轻柔检测剪贴板中的分享链接，仅在顶栏提示胶囊而不自动发起网络解析。" FontSize="11" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0" />
+              </StackPanel>
+              <CheckBox x:Name="ClipboardWatchSwitch" Grid.Column="1" Style="{StaticResource FluentToggleSwitch}" IsChecked="{Binding ClipboardWatchEnabled, Mode=TwoWay}" VerticalAlignment="Center" AutomationProperties.Name="剪贴板 MEGA 链接感知" />
+            </Grid>
+            <Border Height="1" Background="{DynamicResource Hairline}" Margin="0,12" />
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+              <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                <TextBlock Text="移除任务时默认删除本地文件" FontSize="13" FontWeight="Medium" />
+                <TextBlock Text="在移除任务确认对话框中默认勾选“同时将本地文件移至回收站”。" FontSize="11" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0" />
+              </StackPanel>
+              <CheckBox x:Name="DeleteFilesSwitch" Grid.Column="1" Style="{StaticResource FluentToggleSwitch}" IsChecked="{Binding DeleteLocalFilesOnRemove, Mode=TwoWay}" VerticalAlignment="Center" AutomationProperties.Name="移除任务时默认删除本地文件" />
+            </Grid>
           </StackPanel>
         </Border>
 
@@ -273,7 +307,15 @@
               </ScrollViewer>
             </Border>
 
-            <CheckBox x:Name="AutoCheckUpdatesBox" Content="启动时自动检查新版本（检测到新版后在顶栏轻柔提示，不会强制打断）" IsChecked="{Binding AutoCheckUpdates, Mode=TwoWay}" FontSize="12" Margin="0,12,0,0" />
+            <Border Height="1" Background="{DynamicResource Hairline}" Margin="0,12" />
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+              <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                <TextBlock Text="启动时自动检查新版本" FontSize="13" FontWeight="Medium" />
+                <TextBlock Text="检测到新版后仅在顶栏轻柔提示胶囊，不会强制弹窗或中断活动下载。" FontSize="11" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,3,0,0" />
+              </StackPanel>
+              <CheckBox x:Name="AutoCheckUpdatesBox" Grid.Column="1" Style="{StaticResource FluentToggleSwitch}" IsChecked="{Binding AutoCheckUpdates, Mode=TwoWay}" VerticalAlignment="Center" AutomationProperties.Name="启动时自动检查新版本" />
+            </Grid>
           </StackPanel>
         </Border>
       </StackPanel>

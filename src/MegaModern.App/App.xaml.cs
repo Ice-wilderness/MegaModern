@@ -242,6 +242,7 @@ internal static class Preview
         await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
         Capture(window, Path.Combine(directory, "06-repair-preview.png"));
         // Capture embedded Import Studio (empty, filmstrip list, studio split, lightbox, dark & light)
+        vm.DismissNotice.Execute(null);
         window.OpenAdd();
         window.UpdateLayout();
         await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);

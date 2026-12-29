@@ -177,7 +177,16 @@ public sealed class ImportStudioViewModel : Observable
                 directoryCustomized = !string.IsNullOrWhiteSpace(value);
         }
     }
-    public bool StartImmediately { get => startImmediately; set => Set(ref startImmediately, value); }
+    public bool StartImmediately
+    {
+        get => startImmediately;
+        set
+        {
+            if (Set(ref startImmediately, value)) Notify(nameof(SubmitButtonText));
+        }
+    }
+    private int parseCompletedCount;
+    private int parseTotalCount;
     public int PreviewConcurrency
     {
         get => previewConcurrency;
@@ -262,6 +271,23 @@ public sealed class ImportStudioViewModel : Observable
 
     public IEnumerable<AddFileRow> VisibleRows => FilesView.Cast<AddFileRow>();
     public bool CanParse => !working && !string.IsNullOrWhiteSpace(LinksText);
+    public bool CanPasteClipboard => !working;
+    public string ParseButtonLabel => working ? "正在解析…" : "解析并添加";
+    public int ParseCompletedCount => parseCompletedCount;
+    public int ParseTotalCount => parseTotalCount;
+    public double ParseProgressPercent => parseTotalCount <= 0 ? 0.0 : Math.Clamp(parseCompletedCount * 100.0 / parseTotalCount, 4.0, 100.0);
+    public string ParseProgressText => working && parseTotalCount > 0 ? $"正在并发解析 {parseCompletedCount} / {parseTotalCount} 个分享链接…" : "";
+    public string SubmitButtonText
+    {
+        get
+        {
+            var included = Rows.Where(r => r.Included).ToArray();
+            if (included.Length == 0) return StartImmediately ? "下载所选文件" : "加入下载队列";
+            var totalBytes = included.Sum(r => r.File.Size);
+            var prefix = StartImmediately ? "下载所选" : "仅加入队列";
+            return $"{prefix}（{included.Length} 项 · {Format.Bytes(totalBytes)}）";
+        }
+    }
     public bool CanImport => !working && Rows.Any(r => r.Included);
     public bool CanBatchPreview => previewRunner is not null && VisibleRows.Any(r => r.Included && r.CanGenerate);
     public bool CanStopPreview => jobs.Count > 0;
@@ -364,11 +390,13 @@ public sealed class ImportStudioViewModel : Observable
             }
             if (requests.Length == 0) return;
             if (requests.Length > 100) throw new FormatException("一次最多解析 100 个分享链接。");
+            parseCompletedCount = 0;
+            parseTotalCount = requests.Length;
             IsWorking = true;
             StatusText = $"正在解析 0 / {requests.Length} 个链接…";
+            NotifyParseProgress();
             var results = new IReadOnlyList<RemoteFile>?[requests.Length];
             var errors = new string?[requests.Length];
-            var completed = 0;
             MegaException? quota = null;
             using var slots = new SemaphoreSlim(4, 4);
             var api = apiFactory();
@@ -398,8 +426,13 @@ public sealed class ImportStudioViewModel : Observable
                 }
                 finally
                 {
-                    slots.Release(); completed++;
-                    if (!disposed) StatusText = $"正在解析 {completed} / {requests.Length} 个链接…";
+                    slots.Release();
+                    var done = Interlocked.Increment(ref parseCompletedCount);
+                    if (!disposed)
+                    {
+                        StatusText = $"正在解析 {done} / {requests.Length} 个链接…";
+                        NotifyParseProgress();
+                    }
                 }
             }));
             token.ThrowIfCancellationRequested();
@@ -413,7 +446,15 @@ public sealed class ImportStudioViewModel : Observable
         }
         catch (OperationCanceledException) when (parseCts.IsCancellationRequested) { }
         catch (Exception ex) { ShowError(ex); }
-        finally { IsWorking = false; if (!disposed) NotifyState(); }
+        finally { parseCompletedCount = 0; parseTotalCount = 0; IsWorking = false; if (!disposed) { NotifyParseProgress(); NotifyState(); } }
+    }
+
+    private void NotifyParseProgress()
+    {
+        Notify(nameof(ParseCompletedCount));
+        Notify(nameof(ParseTotalCount));
+        Notify(nameof(ParseProgressPercent));
+        Notify(nameof(ParseProgressText));
     }
 
     public void LoadFiles(IEnumerable<RemoteFile> files)
@@ -771,7 +812,8 @@ public sealed class ImportStudioViewModel : Observable
     {
         foreach (var p in new[]
         {
-            nameof(CanParse), nameof(CanImport), nameof(CanBatchPreview), nameof(CanStopPreview),
+            nameof(CanParse), nameof(CanPasteClipboard), nameof(ParseButtonLabel), nameof(CanImport), nameof(SubmitButtonText),
+            nameof(CanBatchPreview), nameof(CanStopPreview),
             nameof(HasVisibleRows), nameof(HasSelectedVisible), nameof(SelectedVisibleCount), nameof(VisibleCount),
             nameof(AllVisibleSelected), nameof(SelectAllHeaderText), nameof(RemoveSelectedLabel), nameof(BatchPreviewLabel),
             nameof(CanClearList), nameof(HasParseFailures),

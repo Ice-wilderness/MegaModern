@@ -1,6 +1,6 @@
-<UserControl x:Class="MegaModern.App.LightboxOverlay" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Visibility="Collapsed" Focusable="True" PreviewKeyDown="OnPreviewKeyDown">
-  <Grid Background="{DynamicResource LightboxBackdrop}" MouseLeftButtonDown="BackdropMouseDown">
-    <Grid Margin="36,28" MouseLeftButtonDown="ContentMouseDown">
+<UserControl x:Class="MegaModern.App.LightboxOverlay" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Visibility="Collapsed" Focusable="True" FocusVisualStyle="{x:Null}" PreviewKeyDown="OnPreviewKeyDown">
+  <Grid x:Name="BackdropGrid" Background="{DynamicResource LightboxBackdrop}" MouseLeftButtonDown="BackdropMouseDown">
+    <Grid x:Name="StageContainer" Margin="36,28" MouseLeftButtonDown="ContentMouseDown">
       <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
 
       <!-- Top Bar -->

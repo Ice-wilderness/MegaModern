@@ -18,7 +18,7 @@ internal static class AppearanceVerification
         var store = new AppStore(root); var download = Path.Combine(root, "downloads");
         await File.WriteAllTextAsync(Path.Combine(root, "settings.json"), JsonSerializer.Serialize(new { DownloadDirectory = download, ParallelFiles = 2, Connections = 3, SpeedLimitKB = 0, ApplicationKey = "" }));
         var legacy = await store.LoadSettingsAsync();
-        check(legacy.Theme == ThemeMode.System && legacy.WindowWidth == 1440 && legacy.AddWindowWidth == 1260 && legacy.CloseAction == WindowCloseAction.HideToTray && !legacy.DeleteLocalFilesOnRemove && legacy.WindowLeft is null && legacy.QueueDensity == QueueDensity.Comfortable && legacy.GroupByBatch && legacy.ClipboardWatchEnabled, "旧设置兼容新增字段，默认跟随系统、更大窗口、托盘关闭、保留文件并补齐新版工作台默认值");
+        check(legacy.Theme == ThemeMode.System && legacy.WindowWidth == 1440 && legacy.AddWindowWidth == 1260 && legacy.CloseAction == WindowCloseAction.HideToTray && !legacy.DeleteLocalFilesOnRemove && legacy.WindowLeft is null && legacy.QueueDensity == QueueDensity.Comfortable && legacy.GroupByBatch && legacy.ClipboardWatchEnabled && legacy.EnableAnimations, "旧设置兼容新增字段，默认跟随系统、更大窗口、托盘关闭、保留文件并补齐新版工作台与界面动效默认值");
         var configured = legacy with { Theme = ThemeMode.Light, WindowWidth = 1600, WindowHeight = 1000, AddWindowWidth = 1400, AddWindowHeight = 950 };
         await store.SaveSettingsAsync(configured); check(await store.LoadSettingsAsync() == configured, "主题与两种默认窗口尺寸可持久化");
 
@@ -37,6 +37,29 @@ internal static class AppearanceVerification
             check(WindowTheme.ShouldEnableMica(true) && !WindowTheme.ShouldEnableMica(false), "Win11 且开启透明时主窗口启用 Mica 路径");
         }
         finally { WindowTheme.OsBuildProvider = prevBuild; WindowTheme.TransparencyEnabledProvider = prevTrans; WindowTheme.PreviewRenderMode = prevPreview; }
+
+        // FluentMotion three-tier gate & instant bypass in preview/reduced-motion modes
+        var prevMotionUser = FluentMotion.UserEnabled;
+        var prevSysAnim = FluentMotion.SystemAnimationProvider;
+        var prevPreviewForMotion = WindowTheme.PreviewRenderMode;
+        try
+        {
+            FluentMotion.UserEnabled = true; FluentMotion.SystemAnimationProvider = () => true; WindowTheme.PreviewRenderMode = false;
+            check(FluentMotion.ShouldAnimate, "用户开启、系统允许客户端动画且非预览截屏模式时启用 FluentMotion");
+            WindowTheme.PreviewRenderMode = true;
+            check(!FluentMotion.ShouldAnimate, "自动化预览截屏模式自动旁路 FluentMotion 保证单帧终态确定性");
+            WindowTheme.PreviewRenderMode = false; FluentMotion.SystemAnimationProvider = () => false;
+            check(!FluentMotion.ShouldAnimate, "系统无障碍关闭动画时自动旁路 FluentMotion");
+            FluentMotion.SystemAnimationProvider = () => true; FluentMotion.UserEnabled = false;
+            check(!FluentMotion.ShouldAnimate, "用户在偏好设置关闭动效开关时立即旁路 FluentMotion");
+
+            var probe = new Border();
+            FluentMotion.AnimateVisibility(probe, visible: true, offsetY: 12);
+            check(probe.Visibility == Visibility.Visible && Math.Abs(probe.Opacity - 1.0) < 0.001, "旁路模式下进场过渡立即抵达终态不透明度与可见性");
+            FluentMotion.AnimateVisibility(probe, visible: false, offsetY: 12);
+            check(probe.Visibility == Visibility.Collapsed, "旁路模式下退场过渡立即收起元素");
+        }
+        finally { FluentMotion.UserEnabled = prevMotionUser; FluentMotion.SystemAnimationProvider = prevSysAnim; WindowTheme.PreviewRenderMode = prevPreviewForMotion; }
 
         // Task 1.5: Multi-monitor off-screen clamping
         var primaryArea = new Rect(0, 0, 1920, 1040);
@@ -76,6 +99,43 @@ internal static class AppearanceVerification
         var activeNavIcon = ((Grid)window.NavActive.Content).Children.OfType<TextBlock>().First();
         check(((SolidColorBrush)activeNavIcon.Foreground).Color == ((SolidColorBrush)Application.Current.Resources["Accent"]).Color, "侧栏导航项选中时图标与文字同步使用强调色高亮");
 
+        // Verify no legacy dotted FocusVisualStyle, non-focusable ScrollViewers, :focus-visible mouse suppression & ComboBox dropdown motion
+        check(!window.NavigationScroll.Focusable && window.NavigationScroll.FocusVisualStyle is null, "侧栏与页面 ScrollViewer 默认不可获焦且不显示虚线焦点外框");
+        FluentMotion.SetInputModeForTesting(keyboardMode: false);
+        window.NavActive.Focus(); await IdleAsync(window);
+        check(!FluentMotion.GetIsKeyboardFocusVisible(window.NavActive) && window.NavActive.FocusVisualStyle is null, "鼠标点击侧栏导航项不闪现失焦即逝的焦点边框或虚线框");
+        var prevPreviewForCombo = WindowTheme.PreviewRenderMode;
+        var prevSysForCombo = FluentMotion.SystemAnimationProvider;
+        try
+        {
+            WindowTheme.PreviewRenderMode = false; FluentMotion.SystemAnimationProvider = () => true;
+            vm.ActiveWorkspace = WorkspaceMode.Import; window.UpdateLayout(); await IdleAsync(window);
+            var minSizeCombo = window.ImportStudioHost.MinSizeBox;
+            check(minSizeCombo.FocusVisualStyle is null, "ComboBox 禁用传统虚线焦点框");
+            minSizeCombo.IsDropDownOpen = true; window.UpdateLayout(); await IdleAsync(window);
+            var firstComboItem = (ComboBoxItem)minSizeCombo.ItemContainerGenerator.ContainerFromIndex(0);
+            check(firstComboItem.FocusVisualStyle is null && minSizeCombo.IsDropDownOpen, "下拉菜单展开平滑过渡且下拉项无虚线焦点框");
+            minSizeCombo.IsDropDownOpen = false; window.UpdateLayout(); await IdleAsync(window);
+            vm.ActiveWorkspace = WorkspaceMode.Queue; window.UpdateLayout(); await IdleAsync(window);
+        }
+        finally { WindowTheme.PreviewRenderMode = prevPreviewForCombo; FluentMotion.SystemAnimationProvider = prevSysForCombo; }
+
+        // Task 2.2: Semantic sidebar count pills, quota health bar & dual-layer file category glyphs across dark/light themes
+        var activeProbe = new TransferItem { Remote = new("BADGE001", "", "demo.mp4", 1024), Destination = "demo.mp4", State = TransferState.Downloading };
+        var failProbe = new TransferItem { Remote = new("BADGE002", "", "archive.7z", 1024), Destination = "archive.7z", State = TransferState.Failed };
+        vm.Items.Add(activeProbe); vm.Items.Add(failProbe); vm.RefreshPreview(); window.UpdateLayout();
+        check(vm.HasActiveItems && vm.HasAttentionItems && !vm.HasPausedItems && window.ActiveCountBadge.Opacity > 0.95 && window.AttentionCountBadge.Opacity > 0.95,
+            "侧栏非零进行中与需要处理分类展示高亮语义胶囊徽章，零值分类自动弱化");
+        vm.ReportQuota(new MegaException("配额受限", quota: true, retryAfterSeconds: 600)); window.UpdateLayout();
+        check(vm.QuotaBarValue is >= 8.0 and < 100.0 && ((SolidColorBrush)vm.QuotaIndicatorBrush).Color == ((SolidColorBrush)Application.Current.Resources["Warning"]).Color,
+            "配额受限倒计时期间侧栏配额卡片切换为警示色条并呈现恢复进度");
+        var allCategories = new[] { FileCategory.Video, FileCategory.Audio, FileCategory.Archive, FileCategory.Document, FileCategory.Application, FileCategory.Image, FileCategory.Other };
+        check(allCategories.Select(AddFileRow.CategoryGlyphFor).Distinct().Count() == 7 && activeProbe.CategoryGlyph == "\uE714" && failProbe.CategoryGlyph == "\uE7B8",
+            "全部 7 种文件类别均映射差异化 Fluent 图形图标并与扩展名组合渲染");
+        ThemeManager.Apply(ThemeMode.Dark); window.UpdateLayout();
+        ThemeManager.Apply(ThemeMode.Light); window.UpdateLayout();
+        vm.Items.Clear(); vm.RefreshPreview(); window.UpdateLayout();
+
         // Task 1.4: Non-blocking floating Toast does not shift TransferList layout
         var listTopBefore = window.TransferList.TranslatePoint(new Point(0, 0), window).Y;
         vm.Inform("非阻塞浮层测试", ToastSeverity.Error, sticky: true); window.UpdateLayout();
@@ -83,6 +143,19 @@ internal static class AppearanceVerification
         check(Math.Abs(listTopAfter - listTopBefore) < 0.5 && vm.Toasts.Any(t => t.Sticky && t.Message == "非阻塞浮层测试"), "右下角悬浮 Toast 不挤压主队列布局且支持持久错误提示");
         vm.DismissToast.Execute(vm.Toasts.Last());
         check(vm.Toasts.All(t => t.Message != "非阻塞浮层测试"), "Toast 关闭按钮可手动移除持久错误提示");
+        var quickClicked = false;
+        var actionToast = vm.InformWithAction("已添加下载任务", ToastSeverity.Success, "查看队列", () => quickClicked = true);
+        window.UpdateLayout();
+        var listTopWithActionToast = window.TransferList.TranslatePoint(new Point(0, 0), window).Y;
+        actionToast.IsHovered = true;
+        vm.TickToasts(6000);
+        check(vm.Toasts.Contains(actionToast) && Math.Abs(actionToast.RemainingPercent - 100.0) < 0.01 && Math.Abs(listTopWithActionToast - listTopBefore) < 0.5,
+            "鼠标悬停在 Toast 上时自动暂停倒计时且不挤压主队列坐标");
+        actionToast.IsHovered = false;
+        vm.TickToasts(1500);
+        check(actionToast.RemainingPercent is > 10.0 and < 90.0, "鼠标离开 Toast 后恢复自动收起倒计时进度");
+        actionToast.ActionCommand.Execute(null);
+        check(quickClicked && !vm.Toasts.Contains(actionToast), "点击 Toast 上下文快捷动作按钮立即执行回调并收起提示");
         window.Activate(); window.SearchBox.Focus(); window.SearchBox.Text = ""; window.UpdateLayout(); await IdleAsync(window);
         var watermark = (TextBlock)window.SearchBox.Template.FindName("Watermark", window.SearchBox);
         check(window.SearchBox.IsKeyboardFocusWithin && watermark.Visibility == Visibility.Collapsed, "搜索框获焦后隐藏提示文字，光标不叠加提示");
@@ -95,6 +168,22 @@ internal static class AppearanceVerification
         vm.ActiveWorkspace = WorkspaceMode.Preferences; window.UpdateLayout();
         window.Preferences.IsThemeDark = true; await IdleAsync(window);
         check(ThemeManager.IsDark && vm.Settings.Theme == ThemeMode.Dark, "内嵌偏好设置主题分段开关即时生效并自动持久化");
+        await window.Preferences.SetEnableAnimationsAsync(false); await IdleAsync(window);
+        check(!FluentMotion.UserEnabled && !vm.Settings.EnableAnimations && !(await store.LoadSettingsAsync()).EnableAnimations && window.PreferencesHost.EnableAnimationsSwitch.IsChecked == false, "界面过渡与微动效拨动开关关闭后即时更新门控并落盘持久化");
+        await window.Preferences.SetEnableAnimationsAsync(true); await IdleAsync(window);
+        check(FluentMotion.UserEnabled && vm.Settings.EnableAnimations && window.PreferencesHost.EnableAnimationsSwitch.IsChecked == true, "重新开启界面动效拨动开关后门控同步恢复");
+        var prevPreviewForShimmer = WindowTheme.PreviewRenderMode;
+        var prevSysForShimmer = FluentMotion.SystemAnimationProvider;
+        try
+        {
+            WindowTheme.PreviewRenderMode = false; FluentMotion.SystemAnimationProvider = () => true;
+            vm.ActiveWorkspace = WorkspaceMode.Queue; window.UpdateLayout(); await IdleAsync(window);
+            SmoothProgress.SetIsShimmerActive(window.OverallBar, true);
+            check(SmoothProgress.IsRunningShimmer(window.OverallBar), "活跃校验/修复阶段在可见状态下启动流光动画");
+            vm.ActiveWorkspace = WorkspaceMode.Preferences; window.UpdateLayout(); await IdleAsync(window);
+            check(!SmoothProgress.IsRunningShimmer(window.OverallBar), "切离工作区隐藏进度条后自动挂起流光动画避免后台空转");
+        }
+        finally { SmoothProgress.SetIsShimmerActive(window.OverallBar, false); WindowTheme.PreviewRenderMode = prevPreviewForShimmer; FluentMotion.SystemAnimationProvider = prevSysForShimmer; }
         await window.Preferences.SetParallelFilesAsync(5);
         check(vm.Settings.ParallelFiles == 5 && !window.Preferences.CanIncreaseParallel && window.Preferences.CanDecreaseParallel, "步进器在边界值 5 时禁用增加按钮防止越界");
         await window.Preferences.SetParallelFilesAsync(6);

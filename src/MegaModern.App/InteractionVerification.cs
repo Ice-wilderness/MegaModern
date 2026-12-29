@@ -95,6 +95,23 @@ internal static class InteractionVerification
         var sampleLinks2 = $"https://mega.nz/file/CLIP0003#{key}";
         clipVm.CheckClipboardText(sampleLinks2);
         check(clipVm.HasClipboardBanner && clipVm.ClipboardLinkCount == 1, "检测到新剪贴板链接时重新展示胶囊");
+
+        // Task 2.1: Full-window external drag-and-drop overlay & top pill sync
+        var dropHost = new MainWindow(preview: true, viewModel: clipVm);
+        try
+        {
+            dropHost.Show(); await IdleAsync(dropHost);
+            check(dropHost.ClipboardBanner.Visibility == Visibility.Visible, "顶栏剪贴板胶囊与 ViewModel 可见状态同步");
+            var txtDrag = new DataObject(DataFormats.FileDrop, new[] { Path.Combine(root, "links.txt") });
+            dropHost.HandleExternalDragOver(txtDrag);
+            check(dropHost.IsExternalDropOverlayVisible && clipVm.ActiveWorkspace == WorkspaceMode.Queue, "外部文件拖入悬停时展示全窗口投放引导遮罩且不提前切换工作区");
+            dropHost.HandleExternalDragLeave(immediate: true);
+            check(!dropHost.IsExternalDropOverlayVisible && dropHost.ExternalDropOverlay.Visibility == Visibility.Collapsed && clipVm.ActiveWorkspace == WorkspaceMode.Queue, "外部拖拽移出窗口边界后引导遮罩立即收起且不改变当前工作区");
+            var internalDrag = new DataObject("MegaModern.TransferItem", new TransferItem { Remote = MakeFile(99), Destination = Path.Combine(root, "99.mp4") });
+            dropHost.HandleExternalDragOver(internalDrag);
+            check(!dropHost.IsExternalDropOverlayVisible, "队列内部拖拽重排任务不会误触发全窗口外部导入遮罩");
+        }
+        finally { dropHost.Close(); }
         await clipVm.ShutdownAsync();
 
         await VerifyPointerAsync(output, root, api, ready, check);

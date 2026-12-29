@@ -17,6 +17,27 @@ public partial class ImportStudioView : UserControl
     {
         if (ViewModel is not null) await ViewModel.ParseAsync();
     }
+    private async void PasteClipboardClick(object sender, RoutedEventArgs e) => await PasteAndParseAsync();
+    internal async Task<bool> PasteAndParseAsync(Func<string?>? clipboardProvider = null)
+    {
+        if (ViewModel is null || ViewModel.IsWorking) return false;
+        string? text = null;
+        try { text = clipboardProvider is not null ? clipboardProvider() : (Clipboard.ContainsText() ? Clipboard.GetText() : null); }
+        catch { }
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        ViewModel.LinksText = text.Trim();
+        if (!ViewModel.CanParse) return false;
+        await ViewModel.ParseAsync();
+        return true;
+    }
+    private void LinksBoxPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+        {
+            e.Handled = true;
+            if (ViewModel is { CanParse: true }) _ = ViewModel.ParseAsync();
+        }
+    }
     private async void RetryParseClick(object sender, RoutedEventArgs e)
     {
         if (ViewModel is not null) await ViewModel.RetryParseAsync();

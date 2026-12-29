@@ -1,6 +1,8 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
 
 namespace MegaModern.App;
 
@@ -9,8 +11,9 @@ public partial class LightboxOverlay : UserControl
     private AddFileRow? currentRow;
     private int currentIndex;
     private double zoom = 1.0;
+    private bool isOpen;
 
-    public bool IsOpen => Visibility == Visibility.Visible;
+    public bool IsOpen => isOpen;
     public int CurrentIndex => currentIndex;
     public double ZoomLevel => zoom;
 
@@ -19,19 +22,29 @@ public partial class LightboxOverlay : UserControl
     public void Open(AddFileRow row, int frameIndex = 0)
     {
         if (row.Tiles.Count == 0) return;
+        isOpen = true;
         currentRow = row;
         currentIndex = Math.Clamp(frameIndex, 0, row.Tiles.Count - 1);
-        SetZoom(1.0);
-        Render();
+        SetZoom(1.0, animate: false);
+        Render(transitionDirection: 0);
         Visibility = Visibility.Visible;
+        FluentMotion.PlayEntrance(BackdropGrid, fromOffsetY: 0, duration: FluentMotion.FastDuration);
+        FluentMotion.PlayEntrance(StageContainer, fromOffsetY: 8, fromScale: 0.965, duration: FluentMotion.StandardDuration);
         Focus();
     }
 
     public void Close()
     {
-        Visibility = Visibility.Collapsed;
-        currentRow = null;
-        FrameImage.Source = null;
+        if (!isOpen && Visibility == Visibility.Collapsed) return;
+        isOpen = false;
+        FluentMotion.AnimateVisibility(this, visible: false, offsetY: 6, collapsedScale: 0.975, onCollapsed: () =>
+        {
+            if (!isOpen)
+            {
+                currentRow = null;
+                FrameImage.Source = null;
+            }
+        });
     }
 
     public void Navigate(int delta)
@@ -40,19 +53,30 @@ public partial class LightboxOverlay : UserControl
         var next = Math.Clamp(currentIndex + delta, 0, currentRow.Tiles.Count - 1);
         if (next == currentIndex) return;
         currentIndex = next;
-        SetZoom(1.0);
-        Render();
+        SetZoom(1.0, animate: false);
+        Render(transitionDirection: Math.Sign(delta));
     }
 
-    public void SetZoom(double scale)
+    public void SetZoom(double scale) => SetZoom(scale, animate: FluentMotion.ShouldAnimate && isOpen);
+
+    private void SetZoom(double scale, bool animate)
     {
         zoom = Math.Clamp(scale, 1.0, 4.0);
-        ImageScale.ScaleX = zoom;
-        ImageScale.ScaleY = zoom;
         ZoomResetButton.Content = $"{Math.Round(zoom * 100)}%";
+        if (!animate || !FluentMotion.ShouldAnimate)
+        {
+            ImageScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            ImageScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            ImageScale.ScaleX = zoom;
+            ImageScale.ScaleY = zoom;
+            return;
+        }
+        var anim = new DoubleAnimation(zoom, FluentMotion.FastDuration) { EasingFunction = FluentMotion.FastEase };
+        ImageScale.BeginAnimation(ScaleTransform.ScaleXProperty, anim);
+        ImageScale.BeginAnimation(ScaleTransform.ScaleYProperty, anim);
     }
 
-    private void Render()
+    private void Render(int transitionDirection)
     {
         if (currentRow is null || currentRow.Tiles.Count == 0) return;
         var tile = currentRow.Tiles[currentIndex];
@@ -62,6 +86,18 @@ public partial class LightboxOverlay : UserControl
         FrameImage.Source = tile.Image;
         PrevFrameButton.IsEnabled = currentIndex > 0;
         NextFrameButton.IsEnabled = currentIndex < currentRow.Tiles.Count - 1;
+
+        if (transitionDirection != 0 && FluentMotion.ShouldAnimate)
+        {
+            var (_, translate, _) = FluentMotion.EnsureTransforms(FrameImage);
+            FrameImage.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.35, 1.0, FluentMotion.FastDuration) { EasingFunction = FluentMotion.FastEase });
+            translate.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(transitionDirection * 12.0, 0.0, FluentMotion.FastDuration) { EasingFunction = FluentMotion.FastEase });
+        }
+        else
+        {
+            FluentMotion.ClearElementAnimations(FrameImage);
+            FrameImage.Opacity = 1.0;
+        }
     }
 
     private void PrevClick(object sender, RoutedEventArgs e) => Navigate(-1);

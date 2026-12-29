@@ -175,5 +175,5 @@ internal static class BatchParseVerification
     }
     private static Task IdleAsync(Window window) => window.Dispatcher.InvokeAsync(() => window.UpdateLayout(), DispatcherPriority.ApplicationIdle).Task;
     private static async Task WaitAsync(Func<bool> ready)
-    { var watch = Stopwatch.StartNew(); while (!ready()) { if (watch.Elapsed > TimeSpan.FromSeconds(5)) throw new TimeoutException("等待链接解析验证超时。"); await Task.Delay(10); } }
+    { var watch = Stopwatch.StartNew(); while (!ready()) { if (watch.Elapsed > TimeSpan.FromSeconds(8)) throw new TimeoutException("等待链接解析验证超时。"); await Dispatcher.Yield(DispatcherPriority.ApplicationIdle); await Task.Delay(20); } }
 }

@@ -38,7 +38,8 @@ public sealed class MainViewModel : Observable
     private ImportStudioViewModel? importStudio;
     private readonly Dictionary<Guid, (CancellationTokenSource Cts, Task Work)> running = [];
     private readonly Dictionary<Guid, TaskCompletionSource> pendingRemovals = [];
-    private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private CancellationTokenSource? heartbeatCts;
+    private Task? heartbeatWork;
     private readonly DispatcherTimer toastTimer = new() { Interval = TimeSpan.FromMilliseconds(50) };
     private readonly Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
     private readonly CancellationTokenSource lifetime = new();
@@ -202,14 +203,6 @@ public sealed class MainViewModel : Observable
         ThemeManager.Changed += RefreshTheme;
         RefreshQuota = new(_ => StartQuotaCheck(true), _ => !queryingQuota && initialized && !closing);
         toastTimer.Tick += (_, _) => TickToasts(50);
-        timer.Tick += async (_, _) =>
-        {
-            if (!initialized || closing) return;
-            RecordSpeedSample();
-            QuotaChanged();
-            if (networkDirty || quotaWait.CheckDue || !quotaWait.IsBlocked && DateTimeOffset.UtcNow - lastQuotaQuery >= TimeSpan.FromMinutes(1)) StartQuotaCheck(networkDirty);
-            if (!saving && DateTimeOffset.UtcNow - lastSave >= TimeSpan.FromSeconds(3)) { lastSave = DateTimeOffset.UtcNow; await PersistAsync(); }
-        };
     }
 
     public string Search { get => search; set { if (Set(ref search, value)) { TasksView.Refresh(); RebuildQueueEntries(); EmptyChanged(); } } }
@@ -414,7 +407,37 @@ public sealed class MainViewModel : Observable
             importStudio.SyncDefaultDirectory(settings.DownloadDirectory, force: true);
             importStudio.PreviewConcurrency = settings.PreviewConcurrency;
         }
-        initialized = true; NetworkChange.NetworkAddressChanged += NetworkChanged; timer.Start(); Update();
+        initialized = true; NetworkChange.NetworkAddressChanged += NetworkChanged; StartHeartbeat(); Update();
+    }
+
+    private void StartHeartbeat()
+    {
+        heartbeatCts?.Cancel();
+        heartbeatCts?.Dispose();
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        heartbeatCts = cts;
+        heartbeatWork = RunHeartbeatAsync(cts.Token);
+    }
+
+    private async Task RunHeartbeatAsync(CancellationToken ct)
+    {
+        using var period = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        try
+        {
+            while (await period.WaitForNextTickAsync(ct).ConfigureAwait(false))
+            {
+                if (ct.IsCancellationRequested || closing) break;
+                await dispatcher.InvokeAsync(async () =>
+                {
+                    if (!initialized || closing) return;
+                    RecordSpeedSample();
+                    QuotaChanged();
+                    if (networkDirty || quotaWait.CheckDue || !quotaWait.IsBlocked && DateTimeOffset.UtcNow - lastQuotaQuery >= TimeSpan.FromMinutes(1)) StartQuotaCheck(networkDirty);
+                    if (!saving && DateTimeOffset.UtcNow - lastSave >= TimeSpan.FromSeconds(3)) { lastSave = DateTimeOffset.UtcNow; await PersistAsync(); }
+                }, DispatcherPriority.Normal, ct).Task.Unwrap().ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) { }
     }
 
     public IMegaApi CreateApi() => apiFactory?.Invoke() ?? new MegaApi(http, settings.ApplicationKey);
@@ -1007,7 +1030,9 @@ public sealed class MainViewModel : Observable
 
     public async Task ShutdownAsync()
     {
-        closing = true; timer.Stop(); toastTimer.Stop(); ThemeManager.Changed -= RefreshTheme; NetworkChange.NetworkAddressChanged -= NetworkChanged; lifetime.Cancel();
+        closing = true; heartbeatCts?.Cancel(); toastTimer.Stop(); ThemeManager.Changed -= RefreshTheme; NetworkChange.NetworkAddressChanged -= NetworkChanged; lifetime.Cancel();
+        if (heartbeatWork is not null) await heartbeatWork;
+        heartbeatCts?.Dispose(); heartbeatCts = null;
         Updater.Dispose();
         importStudio?.Dispose();
         foreach (var item in Items.Where(t => t.IsActive || t.State == TransferState.Queued).ToArray()) Pause(item);

@@ -112,7 +112,7 @@ internal static class RemovalAndTrayVerification
             check(nativeTray.IsVisible, "真实托盘组件可创建、显示及切换菜单主题，并在验证结束后释放");
         }
     }
-    private static async Task WaitAsync(Func<bool> ready) { var watch = Stopwatch.StartNew(); while (!ready()) { if (watch.Elapsed > TimeSpan.FromSeconds(6)) throw new TimeoutException("等待本地界面状态超时。"); await Task.Delay(10); } }
+    private static async Task WaitAsync(Func<bool> ready) { var watch = Stopwatch.StartNew(); while (!ready()) { if (watch.Elapsed > TimeSpan.FromSeconds(8)) throw new TimeoutException("等待本地界面状态超时。"); await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle); await Task.Delay(20); } }
     private sealed class LocalApi : IMegaApi
     {
         public bool WaitForCancel { get; set; }

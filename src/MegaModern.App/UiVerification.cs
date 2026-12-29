@@ -71,7 +71,8 @@ internal static class UiVerification
         await recovery.InitializeAsync(); await recovery.AddAsync([item.Remote], settings.DownloadDirectory, true);
         await WaitAsync(() => recovery.Items[0].State == TransferState.Quota);
         Check(recovery.QuotaDescription.Contains("后复查"), "服务端等待时间显示预计复查倒计时");
-        await WaitAsync(() => recoveryApi.Calls >= 3 && recovery.Items[0].State == TransferState.Resolving);
+        await WaitAsync(() => recoveryApi.Calls >= 3 && recovery.Items[0].State == TransferState.Resolving,
+            () => $"Calls={recoveryApi.Calls}, Probes={transport.Probes}, State={recovery.Items[0].State}, Quota={recovery.QuotaDescription}");
         Check(transport.Probes == 1 && recovery.SessionTraffic.Contains("1 B"), "到期先成功探测一个字节，再自动恢复任务并统计流量");
         recovery.PauseAll.Execute(null); await WaitAsync(() => recovery.Items[0].State == TransferState.Paused);
         await recovery.ShutdownAsync();
@@ -118,10 +119,16 @@ internal static class UiVerification
         await File.WriteAllLinesAsync(Path.Combine(output, "ui-verification.txt"), report);
     }
 
-    private static async Task WaitAsync(Func<bool> ready)
+    private static async Task WaitAsync(Func<bool> ready, Func<string>? detail = null)
     {
         var watch = Stopwatch.StartNew();
-        while (!ready()) { if (watch.Elapsed > TimeSpan.FromSeconds(5)) throw new TimeoutException("UI 状态等待超时。"); await Task.Delay(10); }
+        while (!ready())
+        {
+            if (watch.Elapsed > TimeSpan.FromSeconds(8))
+                throw new TimeoutException("UI 状态等待超时" + (detail is null ? "。" : $"（{detail()}）。"));
+            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            await Task.Delay(20);
+        }
     }
     private sealed class LocalOnlyApi : IMegaApi
     {

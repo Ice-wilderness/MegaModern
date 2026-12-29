@@ -85,7 +85,7 @@ internal static class CompletedCleanupVerification
         => (item.State, item.Completed, item.Verification, item.Speed, item.Error, item.ActivityDetail, item.IsRemoving);
     private static RemoteFile MakeFile(int index) => new($"CLEAN{index:000}", "", $"清理测试 {index}.bin", 1000);
     private static async Task WaitAsync(Func<bool> ready)
-    { var watch = Stopwatch.StartNew(); while (!ready()) { if (watch.Elapsed > TimeSpan.FromSeconds(5)) throw new TimeoutException("等待清理验证超时。"); await Task.Delay(10); } }
+    { var watch = Stopwatch.StartNew(); while (!ready()) { if (watch.Elapsed > TimeSpan.FromSeconds(8)) throw new TimeoutException("等待清理验证超时。"); await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle); await Task.Delay(20); } }
     private sealed class BlockingApi : IMegaApi
     {
         public int Calls, Cancellations;

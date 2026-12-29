@@ -331,6 +331,8 @@ internal static class Preview
         window.Width = 1280; window.Height = 820;
         vm.ActiveWorkspace = WorkspaceMode.Queue;
         ThemeManager.Apply(ThemeMode.Dark);
+        window.UpdateLayout();
+        await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
         await UiVerification.RunAsync(directory, vm);
         if (bindingErrors.Errors.Count > 0) throw new InvalidOperationException("WPF 数据绑定错误：" + string.Join("\n", bindingErrors.Errors));
         System.Diagnostics.PresentationTraceSources.DataBindingSource.Listeners.Remove(bindingErrors);

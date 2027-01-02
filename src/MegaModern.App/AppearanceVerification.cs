@@ -156,6 +156,34 @@ internal static class AppearanceVerification
         check(actionToast.RemainingPercent is > 10.0 and < 90.0, "鼠标离开 Toast 后恢复自动收起倒计时进度");
         actionToast.ActionCommand.Execute(null);
         check(quickClicked && !vm.Toasts.Contains(actionToast), "点击 Toast 上下文快捷动作按钮立即执行回调并收起提示");
+        var prevPreviewForToastAnim = WindowTheme.PreviewRenderMode;
+        ToastMessage? smoothToast = null;
+        try
+        {
+            WindowTheme.PreviewRenderMode = false;
+            smoothToast = vm.InformWithAction("流畅进度条验证", ToastSeverity.Info, "查看", () => { });
+            window.UpdateLayout(); await IdleAsync(window);
+            var toastContainer = window.ToastHost.ItemContainerGenerator.ContainerFromItem(smoothToast);
+            var countdownFill = toastContainer is null ? null : FindDescendantByName<Border>(toastContainer, "CountdownFill");
+            check(countdownFill is not null && SmoothProgress.IsCountdownAnimating(countdownFill) && !SmoothProgress.IsCountdownPaused(countdownFill),
+                "非预览模式下通知倒计时条由原生合成线程线性动画平滑驱动");
+            vm.SetToastHovered(smoothToast, true);
+            check(countdownFill is not null && SmoothProgress.IsCountdownPaused(countdownFill),
+                "鼠标悬停在通知卡片上时倒计时动画即时无缝暂停");
+            vm.SetToastHovered(smoothToast, false);
+            check(countdownFill is not null && SmoothProgress.IsCountdownAnimating(countdownFill) && !SmoothProgress.IsCountdownPaused(countdownFill),
+                "鼠标离开通知卡片后倒计时动画无缝恢复继续运行");
+            WindowTheme.PreviewRenderMode = true;
+            vm.DismissToast.Execute(smoothToast);
+            window.UpdateLayout(); await IdleAsync(window);
+            check(countdownFill is not null && !SmoothProgress.IsCountdownAnimating(countdownFill),
+                "通知关闭移除后自动停止并释放倒计时动画时钟");
+        }
+        finally
+        {
+            WindowTheme.PreviewRenderMode = prevPreviewForToastAnim;
+            if (smoothToast is not null && vm.Toasts.Contains(smoothToast)) vm.DismissToast.Execute(smoothToast);
+        }
         window.Activate(); window.SearchBox.Focus(); window.SearchBox.Text = ""; window.UpdateLayout(); await IdleAsync(window);
         var watermark = (TextBlock)window.SearchBox.Template.FindName("Watermark", window.SearchBox);
         check(window.SearchBox.IsKeyboardFocusWithin && watermark.Visibility == Visibility.Collapsed, "搜索框获焦后隐藏提示文字，光标不叠加提示");
@@ -266,6 +294,18 @@ internal static class AppearanceVerification
         batch.RemoveRows([batch.Rows[2]]); await work[2]; check(calls == 2, "移除排队文件会取消任务，不读取其数据");
         batch.ClearList(); await Task.WhenAll(work); release.TrySetResult();
         check(active == 0 && batch.Rows.Count == 0 && batch.LastSubmittedFiles.Count == 0, "清空列表取消正在生成的预览，迟到结果不会重新填回列表"); batch.Dispose();
+    }
+    private static T? FindDescendantByName<T>(DependencyObject root, string name) where T : FrameworkElement
+    {
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T typed && typed.Name == name) return typed;
+            var nested = FindDescendantByName<T>(child, name);
+            if (nested is not null) return nested;
+        }
+        return null;
     }
     private static Task IdleAsync(Window window) => window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle).Task;
     private static async Task WaitAsync(Func<bool> ready)

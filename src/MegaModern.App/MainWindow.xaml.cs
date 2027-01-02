@@ -287,11 +287,11 @@ public partial class MainWindow : Window
     }
     private void ToastBorderMouseEnter(object sender, MouseEventArgs e)
     {
-        if (sender is FrameworkElement { DataContext: ToastMessage toast }) toast.IsHovered = true;
+        if (sender is FrameworkElement { DataContext: ToastMessage toast }) ViewModel.SetToastHovered(toast, true);
     }
     private void ToastBorderMouseLeave(object sender, MouseEventArgs e)
     {
-        if (sender is FrameworkElement { DataContext: ToastMessage toast }) toast.IsHovered = false;
+        if (sender is FrameworkElement { DataContext: ToastMessage toast }) ViewModel.SetToastHovered(toast, false);
     }
     private void ConcurrencyCapsuleClick(object sender, RoutedEventArgs e) => ConcurrencyPopup.IsOpen = !ConcurrencyPopup.IsOpen;
     private void ClosePopupsClick(object sender, RoutedEventArgs e) { SpeedLimitPopup.IsOpen = false; ConcurrencyPopup.IsOpen = false; }

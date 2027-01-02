@@ -258,7 +258,10 @@ public sealed class ToastMessage : Observable
     public bool ShowCountdown => !Sticky;
     public bool IsHovered { get => isHovered; set => Set(ref isHovered, value); }
     public bool IsClosing { get => isClosing; internal set => Set(ref isClosing, value); }
-    public double RemainingPercent => Sticky ? 100.0 : Math.Clamp(remainingMs / totalDurationMs * 100.0, 0.0, 100.0);
+    public double TotalDurationMs => totalDurationMs;
+    public double RemainingMs => Sticky ? totalDurationMs : remainingMs;
+    public double RemainingRatio => Sticky ? 1.0 : Math.Clamp(remainingMs / totalDurationMs, 0.0, 1.0);
+    public double RemainingPercent => RemainingRatio * 100.0;
 
     public bool Advance(double elapsedMs)
     {

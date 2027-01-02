@@ -45,7 +45,8 @@ public sealed class MainViewModel : Observable
     private readonly Dictionary<Guid, TaskCompletionSource> pendingRemovals = [];
     private CancellationTokenSource? heartbeatCts;
     private Task? heartbeatWork;
-    private readonly DispatcherTimer toastTimer = new() { Interval = TimeSpan.FromMilliseconds(50) };
+    private readonly DispatcherTimer toastTimer = new() { Interval = TimeSpan.FromMilliseconds(33) };
+    private long lastToastTickTimestamp;
     private readonly Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
     private readonly CancellationTokenSource lifetime = new();
     private readonly QuotaWait quotaWait = new();
@@ -155,7 +156,7 @@ public sealed class MainViewModel : Observable
         ClearCompleted = new(p => { _ = ClearCompletedAsync(); }, _ => !closing && !storageBlocked && !clearingCompleted && Items.Any(t => t.State == TransferState.Completed && !t.IsRemoving));
         OpenDownloads = new(_ => OpenDirectory(settings.DownloadDirectory));
         EmptyActionCommand = new(_ => ExecuteEmptyRecovery());
-        DismissNotice = new(_ => { NoticeVisible = false; toastTimer.Stop(); Toasts.Clear(); });
+        DismissNotice = new(_ => { NoticeVisible = false; StopToastTimer(); Toasts.Clear(); });
         DismissToast = new(p => { if (p is ToastMessage toast) DismissToastCore(toast); });
         FilterCommand = new(p => { ActiveWorkspace = WorkspaceMode.Queue; Filter = p as string ?? "全部任务"; });
         OpenImportWorkspace = new(_ => { ImportStudio.SyncDefaultDirectory(settings.DownloadDirectory); ActiveWorkspace = WorkspaceMode.Import; });
@@ -207,7 +208,7 @@ public sealed class MainViewModel : Observable
         AdjustConnections = new(p => { if (p is string text && int.TryParse(text, out var delta)) _ = ApplyQuickConcurrencyAsync(settings.ParallelFiles, Math.Clamp(settings.Connections + delta, 1, 8)); });
         ThemeManager.Changed += RefreshTheme;
         RefreshQuota = new(_ => StartQuotaCheck(true), _ => !queryingQuota && initialized && !closing);
-        toastTimer.Tick += (_, _) => TickToasts(50);
+        toastTimer.Tick += (_, _) => FlushToastTimer();
     }
 
     public string Search { get => search; set { if (Set(ref search, value)) { TasksView.Refresh(); RebuildQueueEntries(); EmptyChanged(); } } }
@@ -1081,7 +1082,7 @@ public sealed class MainViewModel : Observable
 
     public async Task ShutdownAsync()
     {
-        closing = true; heartbeatCts?.Cancel(); toastTimer.Stop(); ThemeManager.Changed -= RefreshTheme; NetworkChange.NetworkAddressChanged -= NetworkChanged; lifetime.Cancel();
+        closing = true; heartbeatCts?.Cancel(); StopToastTimer(); ThemeManager.Changed -= RefreshTheme; NetworkChange.NetworkAddressChanged -= NetworkChanged; lifetime.Cancel();
         if (heartbeatWork is not null) await heartbeatWork;
         heartbeatCts?.Dispose(); heartbeatCts = null;
         Updater.Dispose();
@@ -1116,12 +1117,41 @@ public sealed class MainViewModel : Observable
     private ToastMessage CreateToast(string message, ToastSeverity severity, bool sticky, string? actionLabel, Action? onAction)
     {
         Notice = message; NoticeVisible = true;
+        FlushToastTimer();
         var toast = new ToastMessage(message, severity, sticky, actionLabel, onAction, DismissToastCore);
         while (Toasts.Count >= 4) Toasts.RemoveAt(0);
         Toasts.Add(toast);
-        if (!sticky && !closing && !WindowTheme.PreviewRenderMode && !toastTimer.IsEnabled)
-            toastTimer.Start();
+        if (!sticky) StartToastTimer();
         return toast;
+    }
+
+    public void SetToastHovered(ToastMessage toast, bool hovered)
+    {
+        if (toast.IsHovered == hovered) return;
+        FlushToastTimer();
+        toast.IsHovered = hovered;
+    }
+
+    private void StartToastTimer()
+    {
+        if (closing || WindowTheme.PreviewRenderMode || toastTimer.IsEnabled) return;
+        lastToastTickTimestamp = Stopwatch.GetTimestamp();
+        toastTimer.Start();
+    }
+
+    private void StopToastTimer()
+    {
+        toastTimer.Stop();
+        lastToastTickTimestamp = 0;
+    }
+
+    private void FlushToastTimer()
+    {
+        if (!toastTimer.IsEnabled) return;
+        var now = Stopwatch.GetTimestamp();
+        var elapsedMs = lastToastTickTimestamp == 0 ? 0.0 : (now - lastToastTickTimestamp) * 1000.0 / Stopwatch.Frequency;
+        lastToastTickTimestamp = now;
+        if (elapsedMs > 0) TickToasts(elapsedMs);
     }
 
     internal void TickToasts(double elapsedMs)
@@ -1133,7 +1163,7 @@ public sealed class MainViewModel : Observable
                 DismissToastCore(toast);
         }
         if (!Toasts.Any(t => !t.Sticky && !t.IsClosing))
-            toastTimer.Stop();
+            StopToastTimer();
     }
 
     private void DismissToastCore(ToastMessage toast)
@@ -1142,17 +1172,18 @@ public sealed class MainViewModel : Observable
         if (!FluentMotion.ShouldAnimate || closing)
         {
             Toasts.Remove(toast);
-            if (!Toasts.Any(t => !t.Sticky)) toastTimer.Stop();
+            if (!Toasts.Any(t => !t.Sticky && !t.IsClosing)) StopToastTimer();
             return;
         }
         if (toast.IsClosing) return;
         toast.IsClosing = true;
+        if (!Toasts.Any(t => !t.Sticky && !t.IsClosing)) StopToastTimer();
         var closeDelay = new DispatcherTimer { Interval = FluentMotion.FastDuration };
         closeDelay.Tick += (_, _) =>
         {
             closeDelay.Stop();
             Toasts.Remove(toast);
-            if (!Toasts.Any(t => !t.Sticky)) toastTimer.Stop();
+            if (!Toasts.Any(t => !t.Sticky && !t.IsClosing)) StopToastTimer();
         };
         closeDelay.Start();
     }

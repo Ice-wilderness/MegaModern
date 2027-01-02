@@ -48,6 +48,40 @@ internal static class InteractionVerification
         batch.RemoveRows([batch.Rows[5]]); await work[5]; batch.Dispose(); await Task.WhenAll(work);
         check(active == 0 && started == 5, "关闭工作区与移除排队任务均可取消，不额外启动预览");
 
+        var batchCalls = new List<string>();
+        var batchNotifications = new List<string>();
+        var skipBatch = new ImportStudioViewModel(() => api, root, (file, _, _) =>
+        {
+            batchCalls.Add(file.Handle);
+            return Task.FromResult(ready);
+        }, null, (_, _, _, _) => Task.CompletedTask, previewConcurrency: 2, notifyInfo: batchNotifications.Add);
+        skipBatch.LoadFiles(Enumerable.Range(0, 4).Select(MakeFile));
+        skipBatch.Rows[0].Result = ready;
+        skipBatch.Rows[2].Result = new VideoPreviewResult(60, [new(3, jpeg), new(12, jpeg), new(24, jpeg), new(36, jpeg), new(48, jpeg), new(56, null, "单帧失败")], 1024);
+        skipBatch.Rows[3].Result = new VideoPreviewResult(60, [new(3, jpeg), new(12, jpeg), new(24, jpeg), new(36, jpeg), new(48, jpeg), new(56, [0, 1, 2, 3])], 1024);
+        check(skipBatch.Rows[0].HasCompletePreview && !skipBatch.Rows[1].HasCompletePreview && !skipBatch.Rows[2].HasCompletePreview && !skipBatch.Rows[3].HasCompletePreview,
+            "仅 6 张截图全部生成且可解码时才视为已完整生成预览");
+        check(skipBatch.CanBatchPreview && skipBatch.BatchPreviewLabel == "生成预览 (3)",
+            "批量生成按钮计数仅统计未完整生成预览的已勾选视频");
+        skipBatch.BatchGeneratePreview();
+        await WaitAsync(() => !skipBatch.CanStopPreview && batchCalls.Count == 3);
+        check(batchCalls.OrderBy(h => h).SequenceEqual(["TEST0001", "TEST0002", "TEST0003"]) && !batchCalls.Contains("TEST0000"),
+            "批量生成预览自动跳过已完整生成的视频，并为未生成、部分完成或损坏截图的视频补齐预览");
+        check(batchNotifications.Count == 1 && batchNotifications[0].Contains("已开始为 3 个视频生成预览") && batchNotifications[0].Contains("跳过 1 个已完整生成预览的视频"),
+            "批量生成跳过部分已完整预览的视频时发出明确提示通知");
+        check(skipBatch.CanBatchPreview && skipBatch.BatchPreviewLabel == "生成预览",
+            "所有已勾选视频均已完整生成预览后仍可点击批量生成并触发跳过提醒");
+        skipBatch.BatchGeneratePreview();
+        await Task.Delay(50);
+        check(batchCalls.Count == 3 && batchNotifications.Count == 2 && batchNotifications[1].Contains("已跳过 4 个已完整生成预览的视频") && skipBatch.StatusText == batchNotifications[1],
+            "全部已完整生成后再次点击批量生成不发起请求，并弹出跳过预览提示通知");
+        check(skipBatch.Rows[0].CanGenerate, "已完整生成预览的视频仍保留单独重新生成入口");
+        await skipBatch.QueuePreviewAsync(skipBatch.Rows[0]);
+        check(batchCalls.Count == 4 && batchCalls[3] == "TEST0000", "单独对单个视频重新生成不受批量跳过规则影响");
+        skipBatch.Rows[0].Result = null;
+        check(skipBatch.CanBatchPreview && skipBatch.BatchPreviewLabel == "生成预览 (1)", "预览缓存被清理后自动重新纳入批量生成范围");
+        skipBatch.Dispose();
+
         var prefStore = new AppStore(Path.Combine(root, "pref-state"));
         await prefStore.SaveSettingsAsync(settings);
         var prefMain = new MainViewModel(prefStore, () => api); await prefMain.InitializeAsync();
@@ -114,7 +148,92 @@ internal static class InteractionVerification
         finally { dropHost.Close(); }
         await clipVm.ShutdownAsync();
 
+        await VerifyDuplicateImportAsync(output, root, key, check);
         await VerifyPointerAsync(output, root, api, ready, check);
+    }
+
+    private static async Task VerifyDuplicateImportAsync(string output, string root, string key, Action<bool, string> check)
+    {
+        var existingDone = new RemoteFile("DUP00001", key, "已完成的视频.mp4", 10_000);
+        var existingPaused = new RemoteFile("DUP00002", key, "已暂停的视频.mp4", 20_000);
+        var freshFile = new RemoteFile("DUP00003", key, "全新待下载视频.mp4", 30_000);
+        var expandApi = new StaticExpandApi([existingDone, existingPaused, freshFile]);
+        var dupVm = new MainViewModel(new AppStore(Path.Combine(root, "dup-state")), () => expandApi);
+        await dupVm.InitializeAsync();
+        await dupVm.AddAsync([existingDone, existingPaused], root, start: false);
+        dupVm.Items[0].State = TransferState.Completed;
+        dupVm.Items[0].Completed = existingDone.Size;
+        dupVm.Items[1].Completed = 5_000;
+
+        dupVm.ActiveWorkspace = WorkspaceMode.Import;
+        var studio = dupVm.ImportStudio;
+        studio.LinksText = $"https://mega.nz/file/DUP00001#{key}";
+        await studio.ParseAsync();
+        check(studio.Rows.Count == 3
+            && studio.Rows[0].IsInQueue && studio.Rows[0].QueueStatusBadgeText == "已在列表 · 已完成" && !studio.Rows[0].Included
+            && studio.Rows[1].IsInQueue && studio.Rows[1].QueueStatusBadgeText == "已在列表 · 已暂停" && !studio.Rows[1].Included
+            && !studio.Rows[2].IsInQueue && studio.Rows[2].Included,
+            "解析到选片台时自动标记已在下载列表的文件及状态，并默认取消勾选");
+        check(studio.StatusText.Contains("2 个文件已在下载列表中") && studio.SelectionSummaryText.Contains("2 个已在下载列表"),
+            "选片台解析状态与底部摘要明确提示已在下载列表中的文件数");
+
+        // Verify DuplicateFilesWindow rendering & copy for both partial and all-duplicate cases
+        var notices = new DuplicateFileNotice[] { new(dupVm.Items[0], existingDone), new(dupVm.Items[1], existingPaused) };
+        var partialDialog = new DuplicateFilesWindow(notices, newCount: 1);
+        partialDialog.Show(); partialDialog.UpdateLayout();
+        check(partialDialog.HeadingText.Text.Contains("2 个文件已在下载列表中")
+            && Equals(partialDialog.ConfirmButton.Content, "跳过重复并添加 1 个新文件")
+            && partialDialog.DuplicateList.Items.Count == 2
+            && partialDialog.HintText.Text.Contains("移除原记录") && partialDialog.HintText.Text.Contains("直接继续"),
+            "部分重复确认弹窗清晰展示重复文件当前状态与跳过并添加新文件按钮");
+        partialDialog.Close();
+
+        var allDupDialog = new DuplicateFilesWindow(notices, newCount: 0);
+        allDupDialog.Show(); allDupDialog.UpdateLayout();
+        check(allDupDialog.HeadingText.Text.Contains("均已在下载列表中")
+            && Equals(allDupDialog.ConfirmButton.Content, "前往下载队列")
+            && Equals(allDupDialog.CancelButton.Content, "留在此页"),
+            "全部重复确认弹窗展示各文件所在状态并提供前往下载队列入口");
+        allDupDialog.Close();
+
+        // Manually re-check duplicates and test Cancel -> SkipDuplicates -> OpenQueue -> no-dialog Toast
+        studio.SelectAllVisible();
+        var promptCalls = 0;
+        IReadOnlyList<DuplicateFileNotice>? lastNotices = null;
+        var lastNewCount = -1;
+        dupVm.ConfirmDuplicateImport = (dups, newCnt) => { promptCalls++; lastNotices = dups; lastNewCount = newCnt; return DuplicateImportAction.Cancel; };
+        check(!await studio.SubmitAsync() && promptCalls == 1 && lastNotices?.Count == 2 && lastNewCount == 1 && dupVm.Items.Count == 2 && studio.Rows.Count == 3,
+            "重复文件确认弹窗选择取消时不入队也不清空选片台列表");
+
+        dupVm.ConfirmDuplicateImport = (dups, newCnt) => { promptCalls++; return DuplicateImportAction.SkipDuplicates; };
+        check(await studio.SubmitAsync() && promptCalls == 2 && dupVm.Items.Count == 3 && dupVm.Items.Any(i => i.Remote.Handle == "DUP00003") && studio.Rows.Count == 0,
+            "重复文件确认弹窗选择跳过重复时仅添加新文件");
+        check(dupVm.Toasts.Any(t => t.Message.Contains("已添加 1 个任务") && t.Message.Contains("跳过 2 个已在列表中的文件")),
+            "部分重复入队后 Toast 明确提示添加与跳过数量");
+
+        // All duplicates with OpenQueue action
+        dupVm.ActiveWorkspace = WorkspaceMode.Import;
+        studio.LoadFiles([existingPaused]);
+        studio.Rows[0].Included = true;
+        dupVm.ConfirmDuplicateImport = (_, newCnt) => { lastNewCount = newCnt; return DuplicateImportAction.OpenQueue; };
+        check(!await studio.SubmitAsync() && lastNewCount == 0 && dupVm.ActiveWorkspace == WorkspaceMode.Queue && studio.Rows.Count == 1,
+            "全部重复选择前往下载队列时切换工作区并保留选片台列表");
+
+        // Queue cleanup syncs back to ImportStudio badges
+        dupVm.ActiveWorkspace = WorkspaceMode.Import;
+        studio.LoadFiles([existingDone]);
+        check(studio.Rows.Single(r => r.File.Handle == "DUP00001").IsInQueue, "已完成文件在选片台显示已在列表状态");
+        dupVm.ClearCompleted.Execute(null);
+        check(!studio.Rows.Single(r => r.File.Handle == "DUP00001").IsInQueue, "下载队列清理已完成记录后选片台同步移除已在列表标记");
+
+        // Non-dialog AddAsync on single duplicate reports existing state in Toast
+        dupVm.ConfirmDuplicateImport = null;
+        var dupOutcome = await dupVm.AddAsync([existingPaused], root, start: false);
+        check(dupOutcome.AddedCount == 0 && dupOutcome.DuplicateCount == 1
+            && dupVm.Toasts.Any(t => t.Message.Contains("文件已在下载列表中") && t.Message.Contains("已暂停")),
+            "无弹窗直接重复添加单个文件时 Toast 提示文件已在列表及当前状态");
+
+        await dupVm.ShutdownAsync();
     }
 
     private static async Task VerifyPointerAsync(string output, string root, IMegaApi api, VideoPreviewResult ready, Action<bool, string> check)
@@ -202,6 +321,11 @@ internal static class InteractionVerification
     private sealed class CountingApi(Action onCall) : IMegaApi
     {
         public Task<IReadOnlyList<RemoteFile>> ExpandAsync(MegaLink link, CancellationToken ct) { onCall(); return Task.FromResult<IReadOnlyList<RemoteFile>>([]); }
+        public Task<ResolvedFile> ResolveAsync(RemoteFile file, CancellationToken ct) => throw new NotSupportedException();
+    }
+    private sealed class StaticExpandApi(IReadOnlyList<RemoteFile> files) : IMegaApi
+    {
+        public Task<IReadOnlyList<RemoteFile>> ExpandAsync(MegaLink link, CancellationToken ct) => Task.FromResult(files);
         public Task<ResolvedFile> ResolveAsync(RemoteFile file, CancellationToken ct) => throw new NotSupportedException();
     }
 }

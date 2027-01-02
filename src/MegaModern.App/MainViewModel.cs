@@ -14,6 +14,10 @@ using MegaModern.Core;
 
 namespace MegaModern.App;
 
+public enum DuplicateImportAction { Cancel, SkipDuplicates, OpenQueue }
+public sealed record DuplicateFileNotice(TransferItem ExistingItem, RemoteFile IncomingFile);
+public readonly record struct AddFilesResult(int AddedCount, int DuplicateCount, bool Cancelled, bool OpenQueue);
+
 public sealed class MainViewModel : Observable
 {
     private readonly AppStore store;
@@ -22,6 +26,7 @@ public sealed class MainViewModel : Observable
     private readonly Func<IReadOnlyList<string>, Task> deleteLocalFiles;
     public Func<TransferItem, bool, bool?>? ConfirmRemoval { get; set; }
     public Func<IReadOnlyList<TransferItem>, bool, bool?>? ConfirmBatchRemoval { get; set; }
+    public Func<IReadOnlyList<DuplicateFileNotice>, int, DuplicateImportAction>? ConfirmDuplicateImport { get; set; }
     internal Action<TransferItem>? LocateFileHandler { get; set; }
     private readonly BandwidthGate bandwidth = new();
     private readonly double[] speedRing = new double[60];
@@ -238,6 +243,7 @@ public sealed class MainViewModel : Observable
                 Notify(nameof(IsQueueWorkspace));
                 Notify(nameof(IsImportWorkspace));
                 Notify(nameof(IsPreferencesWorkspace));
+                if (value == WorkspaceMode.Import) importStudio?.SyncQueueStates();
             }
         }
     }
@@ -530,20 +536,48 @@ public sealed class MainViewModel : Observable
         finally { quotaCancellation = null; queryingQuota = false; QuotaChanged(); }
     }
 
-    public async Task AddAsync(IEnumerable<RemoteFile> files, string directory, bool start, string? batchTitle = null)
+    public async Task<AddFilesResult> AddAsync(IEnumerable<RemoteFile> files, string directory, bool start, string? batchTitle = null)
     {
-        if (closing || storageBlocked) { Inform("队列文件不可写或应用正在关闭，暂时无法添加任务。", ToastSeverity.Warning); return; }
-        var list = files.ToArray();
+        if (closing || storageBlocked)
+        {
+            Inform("队列文件不可写或应用正在关闭，暂时无法添加任务。", ToastSeverity.Warning);
+            return new(0, 0, Cancelled: true, OpenQueue: false);
+        }
+        var existingByIdentity = new Dictionary<string, TransferItem>(StringComparer.Ordinal);
+        foreach (var item in Items) existingByIdentity.TryAdd(item.Remote.Identity, item);
+
+        var seenIncoming = new HashSet<string>(StringComparer.Ordinal);
+        var duplicates = new List<DuplicateFileNotice>();
+        var incoming = new List<RemoteFile>();
+        foreach (var file in files)
+        {
+            if (!seenIncoming.Add(file.Identity)) continue;
+            if (existingByIdentity.TryGetValue(file.Identity, out var existing))
+                duplicates.Add(new(existing, file));
+            else
+                incoming.Add(file);
+        }
+
+        if (duplicates.Count > 0 && ConfirmDuplicateImport is not null)
+        {
+            var action = ConfirmDuplicateImport(duplicates, incoming.Count);
+            if (action == DuplicateImportAction.Cancel)
+                return new(0, duplicates.Count, Cancelled: true, OpenQueue: false);
+            if (action == DuplicateImportAction.OpenQueue)
+            {
+                ActiveWorkspace = WorkspaceMode.Queue;
+                return new(0, duplicates.Count, Cancelled: false, OpenQueue: true);
+            }
+        }
+
         var reserved = Items.Select(t => t.Destination).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var identities = Items.Select(t => t.Remote.Identity).ToHashSet();
-        var incoming = list.Where(f => identities.Add(f.Identity)).ToArray();
-        var useBatch = incoming.Length >= 2 || incoming.Any(f => !string.IsNullOrEmpty(f.FolderHandle));
+        var useBatch = incoming.Count >= 2 || incoming.Any(f => !string.IsNullOrEmpty(f.FolderHandle));
         var sharedBatchId = useBatch ? Guid.NewGuid().ToString("N")[..10] : null;
         var resolvedBatchTitle = batchTitle;
         if (useBatch && string.IsNullOrWhiteSpace(resolvedBatchTitle))
         {
             var firstDir = incoming.Select(f => f.RelativeDirectory?.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()).FirstOrDefault(d => !string.IsNullOrEmpty(d));
-            resolvedBatchTitle = !string.IsNullOrEmpty(firstDir) ? firstDir : $"批量导入 · {incoming.Length} 个文件";
+            resolvedBatchTitle = !string.IsNullOrEmpty(firstDir) ? firstDir : $"批量导入 · {incoming.Count} 个文件";
         }
         var count = 0;
         foreach (var file in incoming)
@@ -554,12 +588,27 @@ public sealed class MainViewModel : Observable
             count++;
         }
         Update();
-        if (count == 0) Inform("文件已在下载列表中。");
+        if (count == 0)
+        {
+            var duplicateMessage = duplicates.Count == 1
+                ? $"文件已在下载列表中（当前状态：{duplicates[0].ExistingItem.StatusText}）。"
+                : $"所选的 {duplicates.Count} 个文件均已在下载列表中。";
+            Inform(duplicateMessage, ToastSeverity.Warning);
+        }
+        else if (duplicates.Count > 0)
+        {
+            var mixedMessage = $"已添加 {count} 个任务，跳过 {duplicates.Count} 个已在列表中的文件。";
+            if (ActiveWorkspace != WorkspaceMode.Queue)
+                InformWithAction(mixedMessage, ToastSeverity.Info, "查看队列", () => ActiveWorkspace = WorkspaceMode.Queue);
+            else
+                Inform(mixedMessage, ToastSeverity.Info);
+        }
         else if (ActiveWorkspace != WorkspaceMode.Queue)
             InformWithAction($"已添加 {count} 个任务到下载队列。", ToastSeverity.Success, "查看队列", () => ActiveWorkspace = WorkspaceMode.Queue);
         else
             Inform($"已添加 {count} 个任务。", ToastSeverity.Success);
-        await PersistAsync(); Pump(); StartQuotaCheck(false);
+        if (count > 0) { await PersistAsync(); Pump(); StartQuotaCheck(false); }
+        return new(count, duplicates.Count, Cancelled: false, OpenQueue: false);
     }
 
     private void Attach(TransferItem item)
@@ -991,7 +1040,9 @@ public sealed class MainViewModel : Observable
                     QuotaState.Insufficient => ("预计当前队列配额不足，建议分批下载", true),
                     QuotaState.Low => ("预计接近匿名配额上限", true),
                     _ => ("", false)
-                });
+                },
+            identity => Items.FirstOrDefault(t => t.Remote.Identity == identity)?.State,
+            message => Inform(message, ToastSeverity.Info));
         studio.ImportCompleted += () => ActiveWorkspace = WorkspaceMode.Queue;
         return studio;
     }
@@ -1130,6 +1181,7 @@ public sealed class MainViewModel : Observable
         foreach (var p in new[] { nameof(TotalCount), nameof(ActiveCount), nameof(PausedCount), nameof(CompletedCount), nameof(AttentionCount), nameof(HasTotalItems), nameof(HasActiveItems), nameof(HasPausedItems), nameof(HasCompletedItems), nameof(HasAttentionItems), nameof(CanPauseAll), nameof(CanResumeAll), nameof(IsEmpty), nameof(ConnectionSummary), nameof(LimitSummary), nameof(SelectedCount), nameof(HasMultiSelection), nameof(SelectedSummary), nameof(QuotaIndicatorBrush), nameof(QuotaBarValue) }) Notify(p);
         NotifyQuickSettingProperties();
         EmptyChanged(); UpdateStatistics(); CommandManager.InvalidateRequerySuggested();
+        importStudio?.SyncQueueStates();
     }
     private void ExecuteEmptyRecovery()
     {

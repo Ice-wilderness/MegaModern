@@ -45,6 +45,7 @@ public partial class MainWindow : Window
         ViewModel.PropertyChanged += OnViewModelPropertyChanged;
         ViewModel.ConfirmRemoval ??= ConfirmRemoval;
         ViewModel.ConfirmBatchRemoval ??= ConfirmBatchRemoval;
+        ViewModel.ConfirmDuplicateImport ??= ConfirmDuplicateImport;
         ViewModel.Updater.ApplyHandler ??= ApplyUpdateAndExitAsync;
         ViewModel.ImportStudio.OpenLightboxRequested += (row, index) => Lightbox.Open(row, index);
         SyncQueueDensityTemplate();
@@ -209,6 +210,13 @@ public partial class MainWindow : Window
         if (dialogOpen) return null;
         dialogOpen = true;
         try { var dialog = new RemoveTaskWindow(items, deleteFiles) { Owner = this }; return dialog.ShowDialog() == true ? dialog.DeleteLocalFiles : null; }
+        finally { dialogOpen = false; }
+    }
+    private DuplicateImportAction ConfirmDuplicateImport(IReadOnlyList<DuplicateFileNotice> duplicates, int newCount)
+    {
+        if (dialogOpen) return DuplicateImportAction.Cancel;
+        dialogOpen = true;
+        try { var dialog = new DuplicateFilesWindow(duplicates, newCount) { Owner = this }; dialog.ShowDialog(); return dialog.SelectedAction; }
         finally { dialogOpen = false; }
     }
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)

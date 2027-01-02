@@ -87,6 +87,8 @@ public sealed class ImportStudioViewModel : Observable
     private readonly Func<IReadOnlyList<RemoteFile>, string, bool, string?, Task> submitDownloads;
     private readonly Func<int, Task>? onPreviewConcurrencyChanged;
     private readonly Func<(string Title, bool Warning)>? quotaStatusProvider;
+    private readonly Func<string, TransferState?>? queueStateLookup;
+    private readonly Action<string>? notifyInfo;
 
     private CancellationTokenSource parseCts = new();
     private int activePreviews;
@@ -140,7 +142,9 @@ public sealed class ImportStudioViewModel : Observable
         Func<IReadOnlyList<RemoteFile>, string, bool, string?, Task> submitDownloads,
         int previewConcurrency = 2,
         Func<int, Task>? onPreviewConcurrencyChanged = null,
-        Func<(string Title, bool Warning)>? quotaStatusProvider = null)
+        Func<(string Title, bool Warning)>? quotaStatusProvider = null,
+        Func<string, TransferState?>? queueStateLookup = null,
+        Action<string>? notifyInfo = null)
     {
         this.apiFactory = apiFactory;
         this.directoryPath = defaultDirectory;
@@ -150,6 +154,8 @@ public sealed class ImportStudioViewModel : Observable
         this.previewConcurrency = Math.Clamp(previewConcurrency, 1, 8);
         this.onPreviewConcurrencyChanged = onPreviewConcurrencyChanged;
         this.quotaStatusProvider = quotaStatusProvider;
+        this.queueStateLookup = queueStateLookup;
+        this.notifyInfo = notifyInfo;
 
         FilesView = CollectionViewSource.GetDefaultView(Rows);
         FilesView.Filter = MatchesFilter;
@@ -320,7 +326,7 @@ public sealed class ImportStudioViewModel : Observable
     {
         get
         {
-            var count = VisibleRows.Count(r => r.Included && r.CanGenerate);
+            var count = VisibleRows.Count(NeedsBatchPreview);
             return count > 0 ? $"生成预览 ({count})" : "生成预览";
         }
     }
@@ -334,8 +340,10 @@ public sealed class ImportStudioViewModel : Observable
         {
             var included = Rows.Where(r => r.Included).ToArray();
             var bytes = included.Sum(r => r.File.Size);
+            var inQueue = Rows.Count(r => r.IsInQueue);
+            var queuePart = inQueue > 0 ? $" · {inQueue} 个已在下载列表" : "";
             return Rows.Count == 0 ? "粘贴链接并解析后即可筛选文件"
-                : $"当前显示 {VisibleRows.Count()} 个 · 已选 {included.Length} / {Rows.Count} 个 · 共 {Format.Bytes(bytes)}";
+                : $"当前显示 {VisibleRows.Count()} 个 · 已选 {included.Length} / {Rows.Count} 个{queuePart} · 共 {Format.Bytes(bytes)}";
         }
     }
     public string QuotaWarningText
@@ -440,8 +448,20 @@ public sealed class ImportStudioViewModel : Observable
             LoadFiles(results.Where(files => files is not null).SelectMany(files => files!));
             parseFailures = requests.Select((request, index) => errors[index] is { } message ? new ParseFailure(request, message) : null).OfType<ParseFailure>().ToArray();
             if (quota is not null) quotaError?.Invoke(quota);
-            StatusText = parseFailures.Count == 0 ? "预览会消耗流量，每个视频最多 48 MiB。"
-                : $"解析完成：{requests.Length - parseFailures.Count} 个成功，{parseFailures.Count} 个失败。";
+            var inQueueCount = Rows.Count(r => r.IsInQueue);
+            if (parseFailures.Count == 0)
+            {
+                StatusText = inQueueCount > 0
+                    ? $"其中 {inQueueCount} 个文件已在下载列表中（已默认取消勾选）。"
+                    : "预览会消耗流量，每个视频最多 48 MiB。";
+            }
+            else
+            {
+                var baseStatus = $"解析完成：{requests.Length - parseFailures.Count} 个成功，{parseFailures.Count} 个失败";
+                StatusText = inQueueCount > 0
+                    ? $"{baseStatus}；其中 {inQueueCount} 个文件已在下载列表中（已默认取消勾选）。"
+                    : baseStatus + "。";
+            }
             LinkEntryExpanded = Rows.Count == 0;
         }
         catch (OperationCanceledException) when (parseCts.IsCancellationRequested) { }
@@ -464,13 +484,35 @@ public sealed class ImportStudioViewModel : Observable
         {
             if (!existing.Add(file.Identity)) continue;
             var row = new AddFileRow(file);
+            if (queueStateLookup?.Invoke(file.Identity) is { } queuedState)
+            {
+                row.QueuedState = queuedState;
+                row.Included = false;
+            }
             row.PropertyChanged += RowChanged;
             Rows.Add(row);
         }
+        SyncQueueStates(notify: false);
         UpdateCategories();
         RebuildFolderTree();
         RefreshView();
         FocusedRow ??= VisibleRows.FirstOrDefault();
+    }
+
+    public void SyncQueueStates(bool notify = true)
+    {
+        if (queueStateLookup is null || disposed) return;
+        var changed = false;
+        foreach (var row in Rows)
+        {
+            var latest = queueStateLookup(row.File.Identity);
+            if (row.QueuedState != latest)
+            {
+                row.QueuedState = latest;
+                changed = true;
+            }
+        }
+        if (changed && notify) NotifyState();
     }
 
     public void ShowParseFailures()
@@ -535,10 +577,28 @@ public sealed class ImportStudioViewModel : Observable
         NotifyState();
     }
 
+    private static bool NeedsBatchPreview(AddFileRow row) => row.Included && row.CanGenerate && !row.HasCompletePreview;
+
     public void BatchGeneratePreview()
     {
-        foreach (var row in VisibleRows.Where(r => r.Included && r.IsVideo).ToArray())
+        if (disposed || previewRunner is null) return;
+        var candidates = VisibleRows.Where(r => r.Included && r.CanGenerate).ToArray();
+        if (candidates.Length == 0) return;
+
+        var skipped = candidates.Where(r => r.HasCompletePreview).ToArray();
+        var toQueue = candidates.Where(r => !r.HasCompletePreview).ToArray();
+
+        foreach (var row in toQueue)
             _ = QueuePreviewAsync(row);
+
+        if (skipped.Length > 0)
+        {
+            var message = toQueue.Length > 0
+                ? $"已开始为 {toQueue.Length} 个视频生成预览，跳过 {skipped.Length} 个已完整生成预览的视频。"
+                : $"已跳过 {skipped.Length} 个已完整生成预览的视频，如需刷新请单独点击视频的“重新生成”。";
+            StatusText = message;
+            notifyInfo?.Invoke(message);
+        }
     }
 
     public void StopAllPreviews()
@@ -589,8 +649,8 @@ public sealed class ImportStudioViewModel : Observable
             var result = await previewRunner!(row.File, progress, cts.Token);
             if (!Current()) return;
             row.Result = result; row.LastViewed = DateTimeOffset.UtcNow; row.PreviewBytes = result.NetworkBytes;
-            var ready = result.Frames.Count(f => f.Jpeg is not null);
-            row.PreviewStatus = ready == 6 ? "完成 · 6 张截图" : ready > 0 ? $"部分完成 · {ready}/6 张" : "未生成可用截图";
+            var ready = row.Tiles.Count(t => t.Image is not null);
+            row.PreviewStatus = ready == VideoPreview.FrameCount ? $"完成 · {VideoPreview.FrameCount} 张截图" : ready > 0 ? $"部分完成 · {ready}/{VideoPreview.FrameCount} 张" : "未生成可用截图";
             row.PreviewDetail = string.Join("；", result.Frames.Where(f => f.Error is not null).Select(f => UserText.Compact(f.Error!)).Distinct());
             TrimPreviewCache(row);
             if (ReferenceEquals(FocusedRow, row)) Notify(nameof(FocusedSummary));
@@ -673,8 +733,21 @@ public sealed class ImportStudioViewModel : Observable
             if (selected.Length == 0) throw new IOException("请至少勾选一个文件。");
             if (!Path.IsPathFullyQualified(DirectoryPath.Trim())) throw new IOException("请选择完整的本地保存路径。");
             var fullDir = Path.GetFullPath(DirectoryPath.Trim());
+            var submitTask = submitDownloads(selected, fullDir, StartImmediately, null);
+            if (submitTask is Task<AddFilesResult> resultTask)
+            {
+                var outcome = await resultTask;
+                if (outcome.Cancelled || outcome.OpenQueue || outcome.AddedCount == 0)
+                {
+                    SyncQueueStates();
+                    return false;
+                }
+            }
+            else
+            {
+                await submitTask;
+            }
             LastSubmittedFiles = selected;
-            await submitDownloads(selected, fullDir, StartImmediately, null);
             directoryCustomized = false;
             ClearList();
             ImportCompleted?.Invoke();

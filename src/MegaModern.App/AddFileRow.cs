@@ -23,12 +23,55 @@ public sealed class AddFileRow(RemoteFile file) : Observable
     public FileCategory Category { get; } = Classify(file.Name);
     public bool IsVideo => Category == FileCategory.Video;
     private bool included = true, previewBusy;
+    private TransferState? queuedState;
     private string previewStatus = "尚未生成", previewDetail = "";
     private long previewBytes;
     private VideoPreviewResult? result;
     private IReadOnlyList<PreviewTile> tiles = [];
 
     public bool Included { get => included; set => Set(ref included, value); }
+    public TransferState? QueuedState
+    {
+        get => queuedState;
+        set
+        {
+            if (Set(ref queuedState, value))
+            {
+                Notify(nameof(IsInQueue));
+                Notify(nameof(QueueStatusBadgeText));
+                Notify(nameof(QueueStatusBrush));
+                Notify(nameof(QueueStatusSoftBrush));
+            }
+        }
+    }
+    public bool IsInQueue => queuedState is not null;
+    public string QueueStatusBadgeText => queuedState switch
+    {
+        TransferState.Completed => "已在列表 · 已完成",
+        TransferState.Downloading => "已在列表 · 下载中",
+        TransferState.Queued => "已在列表 · 等待下载",
+        TransferState.Resolving => "已在列表 · 准备下载",
+        TransferState.Verifying => "已在列表 · 校验中",
+        TransferState.Repairing => "已在列表 · 修复中",
+        TransferState.Paused or TransferState.Pausing => "已在列表 · 已暂停",
+        TransferState.Quota => "已在列表 · 等待配额",
+        TransferState.Failed => "已在列表 · 需要处理",
+        _ => ""
+    };
+    public Brush QueueStatusBrush => ThemeManager.GetBrush(queuedState switch
+    {
+        TransferState.Completed => "Success",
+        TransferState.Failed or TransferState.Quota or TransferState.Repairing => "Warning",
+        TransferState.Downloading or TransferState.Verifying or TransferState.Resolving => "Accent",
+        _ => "Warning"
+    });
+    public Brush QueueStatusSoftBrush => ThemeManager.GetBrush(queuedState switch
+    {
+        TransferState.Completed => "SuccessSoft",
+        TransferState.Failed or TransferState.Quota or TransferState.Repairing => "WarningSoft",
+        TransferState.Downloading or TransferState.Verifying or TransferState.Resolving => "AccentSoft",
+        _ => "WarningSoft"
+    });
     public bool PreviewBusy
     {
         get => previewBusy;
@@ -53,7 +96,7 @@ public sealed class AddFileRow(RemoteFile file) : Observable
         {
             result = value;
             tiles = value is null ? [] : value.Frames.Select(ToTile).ToArray();
-            foreach (var p in new[] { nameof(Result), nameof(Tiles), nameof(CoverImage), nameof(DurationText), nameof(HasPreview), nameof(GenerateLabel), nameof(CanViewPreview) })
+            foreach (var p in new[] { nameof(Result), nameof(Tiles), nameof(CoverImage), nameof(DurationText), nameof(HasPreview), nameof(HasCompletePreview), nameof(GenerateLabel), nameof(CanViewPreview) })
                 Notify(p);
         }
     }
@@ -62,6 +105,7 @@ public sealed class AddFileRow(RemoteFile file) : Observable
     public string DurationText => result is { Duration: > 0 } ? TimeSpan.FromSeconds(result.Duration).ToString(@"hh\:mm\:ss") : "";
     public DateTimeOffset LastViewed { get; set; }
     public bool HasPreview => Result?.Frames.Any(f => f.Jpeg is not null) == true;
+    public bool HasCompletePreview => Result is not null && Tiles.Count == VideoPreview.FrameCount && Tiles.All(t => t.Image is not null);
     public bool CanViewPreview => IsVideo && HasPreview && !PreviewBusy;
     public string Size => Format.Bytes(File.Size);
     public string RelativeDirectory => File.RelativeDirectory ?? "";
@@ -93,7 +137,13 @@ public sealed class AddFileRow(RemoteFile file) : Observable
         FileCategory.Document => "CatDocumentSoft", FileCategory.Application => "CatAppSoft", FileCategory.Image => "CatImageSoft", _ => "CatOtherSoft"
     });
 
-    public void RefreshTheme() { Notify(nameof(CategoryBrush)); Notify(nameof(CategorySoftBrush)); }
+    public void RefreshTheme()
+    {
+        Notify(nameof(CategoryBrush));
+        Notify(nameof(CategorySoftBrush));
+        Notify(nameof(QueueStatusBrush));
+        Notify(nameof(QueueStatusSoftBrush));
+    }
 
     internal static PreviewTile ToTile(PreviewFrame frame)
     {

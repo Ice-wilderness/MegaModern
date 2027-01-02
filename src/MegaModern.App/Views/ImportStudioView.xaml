@@ -151,7 +151,7 @@
                 <TextBlock Text="按住 Shift 点击可连选" FontSize="11" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" Margin="14,0,0,0" Visibility="{Binding HasVisibleRows, Converter={StaticResource BoolVisibility}}" />
               </StackPanel>
               <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                <Button x:Name="PreviewButton" Content="{Binding BatchPreviewLabel}" Style="{StaticResource CapsuleButton}" Click="PreviewClick" IsEnabled="{Binding CanBatchPreview}" Padding="14,6" FontSize="12" Margin="0,0,8,0" />
+                <Button x:Name="PreviewButton" Content="{Binding BatchPreviewLabel}" Style="{StaticResource CapsuleButton}" Click="PreviewClick" IsEnabled="{Binding CanBatchPreview}" Padding="14,6" FontSize="12" Margin="0,0,8,0" ToolTip="批量生成已勾选视频的预览（自动跳过已完整生成的视频）" />
                 <Button x:Name="StopPreviewButton" Content="停止生成" Click="StopPreviewClick" IsEnabled="{Binding CanStopPreview}" Visibility="{Binding CanStopPreview, Converter={StaticResource BoolVisibility}}" Padding="12,6" FontSize="12" Margin="0,0,8,0" />
                 <Button x:Name="RemoveSelectedButton" Content="{Binding RemoveSelectedLabel}" Click="RemoveSelectedClick" IsEnabled="{Binding HasSelectedVisible}" Style="{StaticResource QuietButton}" Padding="12,6" FontSize="12" />
               </StackPanel>
@@ -239,6 +239,9 @@
                       <Border Background="{Binding CategorySoftBrush}" CornerRadius="4" Padding="7,2" Margin="0,0,8,0">
                         <TextBlock Text="{Binding TypeLabel}" FontSize="10" Foreground="{Binding CategoryBrush}" FontWeight="SemiBold" />
                       </Border>
+                      <Border Background="{Binding QueueStatusSoftBrush}" CornerRadius="4" Padding="7,2" Margin="0,0,8,0" Visibility="{Binding IsInQueue, Converter={StaticResource BoolVisibility}}" ToolTip="该文件已在下载列表中">
+                        <TextBlock Text="{Binding QueueStatusBadgeText}" FontSize="10" Foreground="{Binding QueueStatusBrush}" FontWeight="SemiBold" />
+                      </Border>
                       <TextBlock Text="{Binding Size}" Style="{StaticResource TabularNumberText}" FontSize="11" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" />
                       <TextBlock Text="{Binding DurationText}" Style="{StaticResource TabularNumberText}" FontSize="11" Foreground="{DynamicResource Accent}" Margin="10,0,0,0" VerticalAlignment="Center" />
                       <TextBlock Text="{Binding RelativeDirectory}" FontSize="11" Foreground="{DynamicResource Muted}" Margin="10,0,0,0" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
@@ -305,6 +308,9 @@
                         <TextBlock Text=" · " FontSize="10" Foreground="{DynamicResource Muted}" />
                         <TextBlock Text="{Binding PreviewStatus}" FontSize="10" Foreground="{DynamicResource Accent}" TextTrimming="CharacterEllipsis" />
                       </StackPanel>
+                      <Border Background="{Binding QueueStatusSoftBrush}" CornerRadius="4" Padding="6,1" Margin="0,4,0,0" HorizontalAlignment="Left" Visibility="{Binding IsInQueue, Converter={StaticResource BoolVisibility}}">
+                        <TextBlock Text="{Binding QueueStatusBadgeText}" FontSize="9.5" Foreground="{Binding QueueStatusBrush}" FontWeight="SemiBold" />
+                      </Border>
                     </StackPanel>
                   </Grid>
                 </DataTemplate>
@@ -323,7 +329,12 @@
                   <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                   <StackPanel Margin="0,0,12,0">
                     <TextBlock Text="{Binding FocusedRow.File.Name}" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding FocusedRow.File.Name}" />
-                    <TextBlock Text="{Binding FocusedSummary}" Style="{StaticResource TabularNumberText}" FontSize="11" Foreground="{DynamicResource Muted}" Margin="0,4,0,0" />
+                    <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                      <Border Background="{Binding FocusedRow.QueueStatusSoftBrush}" CornerRadius="4" Padding="7,2" Margin="0,0,8,0" VerticalAlignment="Center" Visibility="{Binding FocusedRow.IsInQueue, Converter={StaticResource BoolVisibility}}">
+                        <TextBlock Text="{Binding FocusedRow.QueueStatusBadgeText}" FontSize="10" Foreground="{Binding FocusedRow.QueueStatusBrush}" FontWeight="SemiBold" />
+                      </Border>
+                      <TextBlock Text="{Binding FocusedSummary}" Style="{StaticResource TabularNumberText}" FontSize="11" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" />
+                    </StackPanel>
                   </StackPanel>
                   <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button x:Name="StudioPrevButton" Content="上一个" Click="StudioPrevClick" Padding="12,7" FontSize="12" ToolTip="上一个 (↑)" />

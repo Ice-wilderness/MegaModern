@@ -11,6 +11,7 @@ public sealed record VideoPreviewProgress(string Message, long NetworkBytes, Pre
 
 public sealed class VideoPreview(string ffmpegPath, Action<string>? diagnostics = null)
 {
+    public const int FrameCount = 6;
     public static bool IsCandidate(string name) => new[] { ".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".ts", ".mts", ".m2ts", ".wmv", ".flv", ".mpg", ".mpeg", ".ogv" }
         .Contains(Path.GetExtension(name), StringComparer.OrdinalIgnoreCase);
     public async Task<VideoPreviewResult> CreateAsync(MegaRangeReader reader, IProgress<VideoPreviewProgress>? progress, CancellationToken ct)
@@ -39,8 +40,8 @@ public sealed class VideoPreview(string ffmpegPath, Action<string>? diagnostics 
             if (!double.IsFinite(duration) || duration <= 0 || duration > TimeSpan.MaxValue.TotalSeconds) throw new IOException("视频时长无效。");
         }
         var fractions = new[] { .05, .23, .41, .59, .77, .95 };
-        var frames = new PreviewFrame?[6]; var completed = 0;
-        await Parallel.ForEachAsync(Enumerable.Range(0, 6), new ParallelOptions { MaxDegreeOfParallelism = Math.Min(6, reader.ConnectionLimit), CancellationToken = ct }, async (index, token) =>
+        var frames = new PreviewFrame?[FrameCount]; var completed = 0;
+        await Parallel.ForEachAsync(Enumerable.Range(0, FrameCount), new ParallelOptions { MaxDegreeOfParallelism = Math.Min(FrameCount, reader.ConnectionLimit), CancellationToken = ct }, async (index, token) =>
         {
             await using var server = new PreviewHttpServer(reader, token, layout, (start, end) => diagnostics?.Invoke($"frame {index} range {start}-{end}"));
             var seconds = duration * fractions[index]; PreviewFrame frame;
